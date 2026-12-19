@@ -13,7 +13,8 @@ import path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '..')
 const port = Number(process.argv[2] || 4174)
-const browser = process.argv[3] === 'firefox' ? 'firefox' : 'chrome'
+const arg = process.argv[3]
+const browser = arg === 'firefox' ? 'firefox' : arg === 'web' ? 'web' : 'chrome'
 const dist = path.join(root, 'output', 'dist', browser)
 
 const CSP = "script-src 'self'; object-src 'self'"
@@ -72,6 +73,15 @@ http.createServer((req, res) => {
   let pathname = decodeURIComponent(url.pathname)
   if (pathname === '/') pathname = '/index.html'
 
+  // 功能探针用的假同步后端：GET 返回 404（远端为空），PUT 返回 204（保存成功）
+  if (pathname === '/api/waymarktag/data') {
+    req.resume()
+    const isGet = req.method === 'GET'
+    res.writeHead(isGet ? 404 : 204, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    res.end(isGet ? JSON.stringify({ error: 'not_found', message: '该用户还没有保存过数据' }) : '')
+    return
+  }
+
   if (pathname === '/__mock.js') {
     return send(res, 200, MIME['.js'], MOCK, true)
   }
@@ -95,6 +105,10 @@ http.createServer((req, res) => {
 
   const file = path.join(dist, pathname)
   if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    // SPA 回落：像 /token 这样没有扩展名的路径直接返回 index.html（与 Nginx try_files 一致）
+    if (!path.extname(pathname)) {
+      return send(res, 200, MIME['.html'], read(path.join(dist, 'index.html')), true)
+    }
     return send(res, 404, 'text/plain; charset=utf-8', 'not found', false)
   }
   const ext = path.extname(file).toLowerCase()

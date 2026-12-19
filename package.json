@@ -3,19 +3,25 @@
   "private": true,
   "version": "1.0.2",
   "type": "module",
-  "description": "极简新标签页扩展（Chrome / Firefox，Manifest V3）",
+  "description": "极简新标签页（Chrome / Firefox 扩展 + 可直接部署的前端页面 + 自托管同步后端）",
   "scripts": {
-    "build": "npm run build:chrome && npm run build:firefox",
+    "build": "npm run build:chrome && npm run build:firefox && npm run build:web",
     "build:chrome": "vite build --mode chrome",
     "build:firefox": "vite build --mode firefox",
+    "build:web": "vite build --mode web",
     "package": "npm run build && node scripts/package.mjs",
+    "clean": "node scripts/clean.mjs",
+    "release": "npm run clean && npm run package",
     "dev": "vite build --watch --mode chrome",
     "dev:firefox": "vite build --watch --mode firefox",
+    "dev:web": "vite build --watch --mode web",
     "serve": "node scripts/dev-server.mjs",
     "icons": "node scripts/make-icons.mjs",
     "extract-css": "node scripts/extract-css.mjs"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.1",
     "vue": "^3.5.13"
   },
   "devDependencies": {

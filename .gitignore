@@ -20,8 +20,8 @@ server/src/main/resources/application-dev.yml
 server/src/main/resources/application-prod.yml
 
 # 本地导出数据与生成的导入 SQL（含个人书签、token 摘要 / mac_key，不入库）
-server/scripts/*.json
-server/scripts/*.sql
+scripts/*.json
+scripts/*.sql
 
 # 日志与 IDE / 系统文件
 *.log

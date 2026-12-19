@@ -20,6 +20,13 @@ function press(el, type, x, y, win) {
 
 async function run() {
   try { localStorage.clear() } catch (e) {}
+  // 探针预先写入一份自托管配置，指向 dev-server 的假同步接口，避免进入连接整页
+  const probeRemote = { token: 'probe-token' }
+  try { localStorage.setItem('waymarktag-remote.v1', JSON.stringify(probeRemote)) } catch (e) {}
+  try {
+    window.__mockExtStore = window.__mockExtStore || Object.create(null)
+    window.__mockExtStore['waymarktag-remote.v1'] = probeRemote
+  } catch (e) {}
   const useExt = new URLSearchParams(location.search).get('ext') === '1'
 
   try {

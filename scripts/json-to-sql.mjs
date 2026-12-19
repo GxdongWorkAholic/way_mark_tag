@@ -2,7 +2,7 @@
 /**
  * 把 WayMarkTag 导出的 JSON 文件转换成 PostgreSQL 数据导入 SQL（写入结构化表，可直接被同步接口读取）。
  *
- *   node server/scripts/json-to-sql.mjs <导出文件.json> --user-id <id> [--username waymarktag] [--rotate-token] [-o out.sql]
+ *   node scripts/json-to-sql.mjs <导出文件.json> --user-id <id> [--username waymarktag] [--rotate-token] [-o out.sql]
  *
  * 默认在 JSON 同目录生成同名 .sql 文件（如 WayMarkTag-20261219-abcd.json → WayMarkTag-20261219-abcd.sql）。
  * 生成的 SQL 在一个事务里：
@@ -26,7 +26,7 @@ const MAX_KEY = 64
 const MAX_URL = 2048
 
 function usage() {
-  console.log('用法: node server/scripts/json-to-sql.mjs <导出文件.json> --user-id <id> [--username waymarktag] [--rotate-token] [-o out.sql]')
+  console.log('用法: node scripts/json-to-sql.mjs <导出文件.json> --user-id <id> [--username waymarktag] [--rotate-token] [-o out.sql]')
   console.log('')
   console.log('  --user-id N     目标用户 wmt_user.id，默认 1（已存在则保留其 Token，只更新数据与偏好）')
   console.log('  --username      用户不存在时新建用户使用的用户名，默认 waymarktag')

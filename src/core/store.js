@@ -348,7 +348,7 @@ export function performTransfer(nodeId, target, mode) {
   toast('已移动「' + node.name + '」')
 }
 
-/* ---------- 导入 ---------- */
+/* ---------- 整体替换（远端拉取） ---------- */
 
 export function replaceAll(incoming) {
   replaceState(incoming)

@@ -3,7 +3,7 @@
   "name": "WayMarkTag",
   "short_name": "WayMarkTag",
   "version": "1.0.2",
-  "description": "极简新标签页：时钟、多引擎搜索、可翻页的常用网站面板，数据默认只存本机，可选自托管同步。",
+  "description": "极简新标签页壳：连接自托管前端页面，数据由远端前端加密同步。",
   "chrome_url_overrides": {
     "newtab": "index.html"
   },
@@ -33,8 +33,8 @@
       "strict_min_version": "142.0"
     }
   },
-  "optional_host_permissions": [
-    "http://*/*",
-    "https://*/*"
-  ]
+  "action": {
+    "default_title": "WayMarkTag 连接设置",
+    "default_popup": "setup.html"
+  }
 }

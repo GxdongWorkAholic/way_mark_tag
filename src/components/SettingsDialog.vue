@@ -1,29 +1,16 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ENGINES, clone, countNodes, sanitize, totalSites } from '../core/schema'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ENGINES, countNodes } from '../core/schema'
 import {
   addPagePrompt,
   deletePagePrompt,
   renamePagePrompt
 } from '../core/menus'
-import { extensionApi } from '../core/browser'
-import {
-  applyPulledRemote,
-  disableRemote,
-  enableRemote,
-  fetchRemote,
-  pushNow,
-  remote,
-  validateRemoteConfig
-} from '../core/remote'
-import { moveArrayItem, replaceAll, saveState, setEngine, setTheme, snapshot, state } from '../core/store'
-import { askConfirm, toast, ui } from '../core/ui'
+import { moveArrayItem, saveState, setEngine, setTheme, state } from '../core/store'
+import { toast, ui } from '../core/ui'
 
 const dialogEl = ref(null)
 const listEl = ref(null)
-const importEl = ref(null)
-const remoteAddrEl = ref(null)
-const remoteDialogEl = ref(null)
 
 const draggingId = ref(null)
 
@@ -39,189 +26,6 @@ function close() {
 
 function onClose() {
   ui.settings.open = false
-  if (remoteDialogEl.value && remoteDialogEl.value.open) remoteDialogEl.value.close()
-  remotePanel.value = false
-}
-
-/* ---------- 自托管 ---------- */
-
-const remotePanel = ref(false)
-const remoteAddr = ref('')
-const remoteToken = ref('')
-const remoteError = ref('')
-const remoteBusy = ref(false)
-
-const remoteStatus = computed(() => {
-  if (!remote.enabled) return { kind: 'off', text: '未开启' }
-  if (remote.syncing) return { kind: 'busy', text: '同步中…' }
-  if (remote.status === 'error') return { kind: 'error', text: '同步失败：' + remote.error }
-  if (remote.lastSyncAt) return { kind: 'ok', text: '已连接，最近同步 ' + formatClock(remote.lastSyncAt) }
-  return { kind: 'ok', text: '已连接' }
-})
-
-function formatClock(ts) {
-  const d = new Date(ts)
-  const pad = (n) => String(n).padStart(2, '0')
-  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
-}
-
-function openRemotePanel() {
-  remoteAddr.value = remote.url
-  remoteToken.value = remote.token
-  remoteError.value = ''
-  remotePanel.value = true
-  nextTick(() => {
-    const dlg = remoteDialogEl.value
-    if (dlg && !dlg.open) dlg.showModal()
-    if (remoteAddrEl.value) remoteAddrEl.value.focus()
-  })
-}
-
-function closeRemoteDialog() {
-  const dlg = remoteDialogEl.value
-  if (dlg && dlg.open) dlg.close()
-  remotePanel.value = false
-  remoteError.value = ''
-}
-
-function closeRemotePanel() {
-  if (remoteBusy.value) return
-  closeRemoteDialog()
-}
-
-function onRemoteClose() {
-  remotePanel.value = false
-  remoteError.value = ''
-  remoteBusy.value = false
-}
-
-function onRemoteCancel(event) {
-  if (remoteBusy.value) {
-    event.preventDefault()
-    return
-  }
-  remoteError.value = ''
-}
-
-async function ensureOriginPermission(url) {
-  const api = extensionApi()
-  if (!api || !api.permissions || typeof api.permissions.request !== 'function') return true
-  let pattern
-  try {
-    const parsed = new URL(url)
-    pattern = parsed.protocol + '//' + parsed.hostname + '/*'
-  } catch (e) {
-    return true
-  }
-  try {
-    return Boolean(await api.permissions.request({ origins: [pattern] }))
-  } catch (e) {
-    return false
-  }
-}
-
-async function onConnect() {
-  if (remoteBusy.value) return
-  remoteError.value = ''
-
-  const checked = validateRemoteConfig(remoteAddr.value, remoteToken.value)
-  if (!checked.ok) {
-    remoteError.value = checked.error
-    return
-  }
-
-  remoteBusy.value = true
-  try {
-    const granted = await ensureOriginPermission(checked.url)
-    if (!granted) {
-      remoteError.value = '未获得访问该地址的权限，请重试并在弹窗中允许'
-      return
-    }
-
-    let result
-    try {
-      result = await fetchRemote(checked.url, checked.token)
-    } catch (e) {
-      remoteError.value = (e && e.message) || '连接失败'
-      return
-    }
-
-    if (result.found) {
-      if (JSON.stringify(snapshot()) === JSON.stringify(result.data)) {
-        enableRemote(checked.url, checked.token)
-        remote.status = 'ok'
-        remote.lastSyncAt = Date.now()
-        closeRemoteDialog()
-        toast('已连接自托管')
-        return
-      }
-      const incoming = result.data
-      askConfirm({
-        title: '从远端拉取数据',
-        message: '远端已有 ' + incoming.pages.length + ' 个分页、' + totalSites(incoming.pages)
-          + ' 个网站，将替换本地当前数据，并开启自托管同步。',
-        okLabel: '拉取并开启',
-        onOk: () => {
-          enableRemote(checked.url, checked.token)
-          applyPulledRemote(incoming)
-          remote.status = 'ok'
-          remote.lastSyncAt = Date.now()
-          closeRemoteDialog()
-          toast('已从远端拉取数据，自托管已开启')
-        }
-      })
-      return
-    }
-
-    // 远端还没有这个用户的数据：开启自托管并把本地数据上传上去
-    const previous = { enabled: remote.enabled, url: remote.url, token: remote.token }
-    enableRemote(checked.url, checked.token)
-    await pushNow()
-    if (remote.status === 'error') {
-      const message = remote.error
-      if (previous.enabled) {
-        enableRemote(previous.url, previous.token)
-      } else {
-        disableRemote()
-      }
-      remoteError.value = '上传本地数据失败：' + message
-      return
-    }
-    closeRemoteDialog()
-    toast('已开启自托管并上传本地数据')
-  } finally {
-    remoteBusy.value = false
-  }
-}
-
-async function onPushNow() {
-  if (remoteBusy.value || !remote.enabled) return
-  remoteError.value = ''
-  remoteBusy.value = true
-  try {
-    await pushNow()
-    if (remote.status === 'ok') toast('已推送到远端')
-    else remoteError.value = '推送失败：' + remote.error
-  } finally {
-    remoteBusy.value = false
-  }
-}
-
-function onDisconnect() {
-  askConfirm({
-    title: '关闭自托管',
-    message: '关闭后本地修改不再自动同步到远端，已保存在远端的数据会保留。',
-    okLabel: '关闭',
-    danger: true,
-    onOk: () => {
-      disableRemote()
-      remoteAddr.value = ''
-      remoteToken.value = ''
-      remoteError.value = ''
-      closeRemoteDialog()
-      toast('已关闭自托管')
-    }
-  })
 }
 
 /* ---------- 分页排序 ---------- */
@@ -291,74 +95,6 @@ function onPmPointerCancel() {
   pmDrag.active = false
   draggingId.value = null
   document.body.classList.remove('is-row-dragging')
-}
-
-/* ---------- 导入 / 导出 ---------- */
-
-function exportData() {
-  const payload = {
-    app: 'waymarktag-start',
-    version: 3,
-    exportedAt: new Date().toISOString(),
-    theme: state.theme,
-    engine: state.engine,
-    pages: clone(state.pages)
-  }
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const now = new Date()
-  const pad = (n) => String(n).padStart(2, '0')
-  const stamp = String(now.getFullYear()) + pad(now.getMonth() + 1) + pad(now.getDate())
-    + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds())
-  // 同一秒内多次导出也不会重名
-  const rand = Math.random().toString(36).slice(2, 6).padEnd(4, '0')
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'WayMarkTag-' + stamp + '-' + rand + '.json'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-  toast('已导出备份文件')
-}
-
-function triggerImport() {
-  if (!importEl.value) return
-  importEl.value.value = ''
-  importEl.value.click()
-}
-
-async function onImportFile() {
-  const file = importEl.value && importEl.value.files && importEl.value.files[0]
-  if (!file) return
-
-  let text
-  try {
-    text = await file.text()
-  } catch (e) {
-    toast('读取文件失败，请重试')
-    return
-  }
-
-  let parsed = null
-  try { parsed = JSON.parse(text) } catch (e) { parsed = null }
-
-  const incoming = sanitize(parsed)
-  if (!incoming) {
-    toast('文件格式不正确，未导入任何内容')
-    return
-  }
-
-  askConfirm({
-    title: '导入备份',
-    message: '将用备份中的 ' + incoming.pages.length + ' 个分页、' + totalSites(incoming.pages)
-      + ' 个网站完整替换当前数据，现在的分页、文件夹和网站都会被清掉。',
-    okLabel: '导入',
-    onOk: () => {
-      replaceAll(incoming)
-      toast('导入完成')
-    }
-  })
 }
 
 onMounted(() => {
@@ -431,80 +167,6 @@ onBeforeUnmount(() => {
       </div>
       <button type="button" class="btn btn-block" id="addPageBtn" @click="addPagePrompt">新增分页</button>
       <p class="hint">拖动分页左侧的手柄可调整顺序。</p>
-
-      <h3>本地备份</h3>
-      <div class="data-actions">
-        <button type="button" class="btn btn-primary" id="exportBtn" @click="exportData">导出备份</button>
-        <button type="button" class="btn" id="importBtn" @click="triggerImport">导入备份</button>
-      </div>
-      <p class="hint">备份为 JSON 文件，包含所有分页、网站、文件夹、搜索引擎和主题设置。导入会替换当前数据。</p>
-
-      <h3>数据</h3>
-      <div class="data-actions data-actions-single">
-        <button type="button" class="btn" id="selfHostBtn" @click="openRemotePanel">自托管</button>
-      </div>
-      <p class="remote-status" :class="'is-' + remoteStatus.kind">
-        <i aria-hidden="true"></i>
-        <span>{{ remoteStatus.text }}</span>
-      </p>
-      <p class="hint">开启自托管后，会从远端拉取该 Token 用户名下的数据；此后本地所有修改都会自动保存到远端。Token 只保存在本机，不会写入备份文件。</p>
     </div>
-    <input type="file" id="importFile" accept=".json,application/json" hidden ref="importEl" @change="onImportFile">
-  </dialog>
-
-  <dialog
-    id="remoteDialog"
-    class="remote-panel"
-    aria-labelledby="remoteTitle"
-    ref="remoteDialogEl"
-    @close="onRemoteClose"
-    @cancel="onRemoteCancel"
-  >
-    <form novalidate @submit.prevent="onConnect">
-      <div class="dlg-head">
-        <h2 id="remoteTitle">自托管</h2>
-        <button type="button" class="dlg-close" aria-label="关闭" :disabled="remoteBusy" @click="closeRemotePanel">
-          <svg class="od-icon icon-17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
-      <div class="remote-body">
-        <div class="field">
-          <label for="remoteAddr">地址</label>
-          <input
-            id="remoteAddr"
-            ref="remoteAddrEl"
-            v-model="remoteAddr"
-            type="text"
-            inputmode="url"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="https://sync.example.com"
-            :disabled="remoteBusy"
-            @input="remoteError = ''"
-          >
-        </div>
-        <div class="field">
-          <label for="remoteToken">用户 Token</label>
-          <input
-            id="remoteToken"
-            v-model="remoteToken"
-            type="password"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="请输入用户 Token"
-            :disabled="remoteBusy"
-            @input="remoteError = ''"
-          >
-        </div>
-        <p class="field-error remote-error" role="alert" v-if="remoteError">{{ remoteError }}</p>
-        <p class="hint">连接后会读取远端保存的同格式 JSON；远端有数据时会替换本地，远端为空时会把本地数据上传。</p>
-      </div>
-      <div class="remote-foot">
-        <button v-if="remote.enabled" type="button" class="btn remote-disconnect" :disabled="remoteBusy" @click="onDisconnect">断开</button>
-        <span class="od-fill"></span>
-        <button v-if="remote.enabled" type="button" class="btn" :disabled="remoteBusy" @click="onPushNow">{{ remote.syncing ? '同步中…' : '立即推送' }}</button>
-        <button type="submit" class="btn btn-primary" :disabled="remoteBusy">{{ remoteBusy ? '连接中…' : '保存并拉取' }}</button>
-      </div>
-    </form>
   </dialog>
 </template>

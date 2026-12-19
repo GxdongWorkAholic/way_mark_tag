@@ -3,9 +3,9 @@
     <!-- 复用 Spring Boot 的日志格式与转换器 -->
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
 
-    <!-- 日志目录取 logging.file.path（application.yml 中配置为 ./logs）：
-         开发时在 server 目录下启动即 server/logs，生产在 jar 同目录下启动即 jar 同目录的 logs -->
-    <springProperty scope="context" name="LOG_DIR" source="logging.file.path" defaultValue="./logs"/>
+    <!-- 日志目录取系统属性 waymarktag.log.dir（启动类在静态块中按 jar 所在目录设置）：
+         直接读系统属性，保证 Logback 初始化时就能拿到 -->
+    <variable name="LOG_DIR" value="${waymarktag.log.dir:-./logs}"/>
 
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
@@ -27,7 +27,9 @@
         </rollingPolicy>
     </appender>
 
-    <root level="INFO">
+    <!-- 只输出关键信息：业务日志 INFO，其余框架日志 WARN 以上 -->
+    <logger name="com.waymarktag.sync" level="INFO"/>
+    <root level="WARN">
         <appender-ref ref="CONSOLE"/>
         <appender-ref ref="FILE"/>
     </root>

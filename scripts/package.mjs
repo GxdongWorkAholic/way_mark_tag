@@ -1,9 +1,14 @@
 /**
- * 打包：output/dist/chrome → .zip + .crx，output/dist/firefox → .xpi
+ * 打包并组装交付目录 output/release/：
+ *
+ *   extension/  扩展（chrome/、firefox/ 解压目录 + zip / crx / xpi + 打包私钥）
+ *   frontend/   可直接部署的静态前端页面（web 构建产物）
+ *   backend/    后端 jar、建表脚本与运维脚本
  *
  *   npm run package
  *
- * Chrome 的 .crx 由本机 Chrome 的 --pack-extension 生成（私钥保存在 output/release/waymarktag.pem，
+ * 会依次：构建前端与扩展 → 用 Maven 打包后端 jar → 清理并重建 output/release。
+ * Chrome 的 .crx 由本机 Chrome 的 --pack-extension 生成（私钥保存在 extension/waymarktag.pem，
  * 复用同一个私钥可以保证扩展 ID 稳定）。机器上找不到 Chrome 时只出 .zip。
  * .xpi 就是 ZIP，换个后缀而已，不引入任何第三方依赖。
  */
@@ -118,26 +123,69 @@ function zipDirectory(dir) {
 
 const distChrome = path.join(root, 'output', 'dist', 'chrome')
 const distFirefox = path.join(root, 'output', 'dist', 'firefox')
+const distWeb = path.join(root, 'output', 'dist', 'web')
 for (const dir of [distChrome, distFirefox]) {
   if (!fs.existsSync(path.join(dir, 'manifest.json'))) {
     console.error('缺少构建产物：' + path.relative(root, dir) + '，请先 npm run build')
     process.exit(1)
   }
 }
+if (!fs.existsSync(path.join(distWeb, 'index.html'))) {
+  console.error('缺少构建产物：' + path.relative(root, distWeb) + '，请先 npm run build')
+  process.exit(1)
+}
 
-fs.mkdirSync(release, { recursive: true })
+/* 1) 后端 jar：调用 Maven 打包（跳过测试） */
+const serverDir = path.join(root, 'server')
+const jarName = 'waymarktag-sync-server-1.0.0.jar'
+console.log('mvn   打包后端 jar ...')
+const mvnArgs = ['-B', '-q', 'package', '-DskipTests']
+const mvnResult = process.platform === 'win32'
+  ? spawnSync(['mvn.cmd', ...mvnArgs].join(' '), { cwd: serverDir, stdio: 'inherit', shell: true })
+  : spawnSync('mvn', mvnArgs, { cwd: serverDir, stdio: 'inherit' })
+const jarPath = path.join(serverDir, 'target', jarName)
+if (mvnResult.status !== 0 || !fs.existsSync(jarPath)) {
+  console.error('后端构建失败：' + path.relative(root, jarPath))
+  process.exit(1)
+}
 
-const chromeZip = path.join(release, `waymarktag-chrome-${version}.zip`)
+/* 2) 清理旧交付目录，但保留 Chrome 打包私钥（保证扩展 ID 不变） */
+const keyStore = path.join(root, '.keys', 'waymarktag.pem')
+const keyCandidates = [
+  keyStore,
+  path.join(release, 'extension', 'waymarktag.pem'),
+  path.join(release, 'waymarktag.pem')
+]
+let keyBuf = null
+for (const candidate of keyCandidates) {
+  if (fs.existsSync(candidate)) { keyBuf = fs.readFileSync(candidate); break }
+}
+fs.rmSync(release, { recursive: true, force: true })
+fs.mkdirSync(path.dirname(keyStore), { recursive: true })
+if (keyBuf) fs.writeFileSync(keyStore, keyBuf)
+
+const extDir = path.join(release, 'extension')
+const frontendDir = path.join(release, 'frontend')
+const backendDir = path.join(release, 'backend')
+for (const dir of [extDir, frontendDir, backendDir]) fs.mkdirSync(dir, { recursive: true })
+
+/* 3) 扩展 */
+fs.cpSync(distChrome, path.join(extDir, 'chrome'), { recursive: true })
+fs.cpSync(distFirefox, path.join(extDir, 'firefox'), { recursive: true })
+
+const chromeZip = path.join(extDir, `waymarktag-chrome-${version}.zip`)
 fs.writeFileSync(chromeZip, zipDirectory(distChrome))
 console.log('zip   ' + path.relative(root, chromeZip))
 
-const firefoxXpi = path.join(release, `waymarktag-firefox-${version}.xpi`)
+const firefoxXpi = path.join(extDir, `waymarktag-firefox-${version}.xpi`)
 fs.writeFileSync(firefoxXpi, zipDirectory(distFirefox))
 console.log('xpi   ' + path.relative(root, firefoxXpi))
 
+const keyFile = path.join(extDir, 'waymarktag.pem')
+if (keyBuf) fs.writeFileSync(keyFile, keyBuf)
+
 // Chrome 有 --pack-extension 才能出 .crx
 if (fs.existsSync(CHROME)) {
-  const keyFile = path.join(release, 'waymarktag.pem')
   const hasKey = fs.existsSync(keyFile)
   const args = [`--pack-extension=${distChrome}`]
   if (hasKey) args.push(`--pack-extension-key=${keyFile}`)
@@ -147,12 +195,13 @@ if (fs.existsSync(CHROME)) {
   const producedPem = distChrome + '.pem'
 
   if (result.status === 0 && fs.existsSync(producedCrx)) {
-    const crx = path.join(release, `waymarktag-chrome-${version}.crx`)
+    const crx = path.join(extDir, `waymarktag-chrome-${version}.crx`)
     fs.renameSync(producedCrx, crx)
     console.log('crx   ' + path.relative(root, crx))
 
     if (!hasKey && fs.existsSync(producedPem)) {
       fs.renameSync(producedPem, keyFile)
+      fs.writeFileSync(keyStore, fs.readFileSync(keyFile))
       console.log('key   ' + path.relative(root, keyFile) + '（保留它，下次打包扩展 ID 才不变）')
     }
     if (fs.existsSync(producedPem)) fs.rmSync(producedPem)
@@ -162,3 +211,29 @@ if (fs.existsSync(CHROME)) {
 } else {
   console.warn('跳过 .crx：没找到 Chrome（' + CHROME + '）')
 }
+
+/* 4) 前端：可直接放到任意静态服务器 / 反向代理的目录 */
+fs.cpSync(distWeb, frontendDir, { recursive: true })
+console.log('web   ' + path.relative(root, frontendDir))
+
+/* 5) 后端：交付目录只放可执行 jar（建表 / Token 脚本留在仓库 server/ 下） */
+fs.copyFileSync(jarPath, path.join(backendDir, jarName))
+console.log('jar   ' + path.relative(root, path.join(backendDir, jarName)))
+
+/* 6) 交付目录说明 */
+const releaseReadme = `# WayMarkTag 交付目录（v${version}）
+
+- \`extension/\`：浏览器扩展壳（新标签页读取前端页面地址 + Token 后跳转到远端前端）
+  - \`chrome/\`、\`firefox/\`：已解压的扩展目录，可在浏览器开发者模式直接加载
+  - \`waymarktag-chrome-${version}.zip\` / \`.crx\`、\`waymarktag-firefox-${version}.xpi\`：扩展安装包
+  - \`waymarktag.pem\`：Chrome 打包私钥，保留可保持扩展 ID 不变
+- \`frontend/\`：静态前端页面，部署到 Nginx / Caddy 等静态服务器；前端请求同源 \`/api/waymarktag/data\`，由反向代理原样转发到后端 \`127.0.0.1:8923\`（Caddy 用 \`handle /api/* { reverse_proxy 127.0.0.1:8923 }\`）
+- \`backend/\`：自托管同步后端，仅包含可执行 jar（JDK 21）
+  - 启动：\`java -jar ${jarName} --spring.profiles.active=prod\`
+  - 建表脚本见仓库 \`server/db/schema.sql\`，Token / 导入脚本见仓库 \`scripts/\`
+`
+fs.writeFileSync(path.join(release, 'README.md'), releaseReadme)
+console.log('\n交付目录: ' + path.relative(root, release))
+console.log('  extension/  扩展（chrome、firefox、zip/crx/xpi）')
+console.log('  frontend/   静态前端页面')
+console.log('  backend/    后端 jar')

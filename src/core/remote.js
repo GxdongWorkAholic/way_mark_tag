@@ -1,28 +1,33 @@
 /**
  * 自托管远端同步（加密 + 签名协议 v1）。
  *
- * 密钥全部由用户在设置里填写的 Token 在前端派生，服务端只保存派生出的 MAC 密钥和密文：
+ * 前端页面与后端同源部署（Nginx 把 /api 反代到 127.0.0.1:8923），接口固定为相对路径：
+ *   {前端页面地址}/api/waymarktag/data
+ * Token 由用户在前端连接页填写（或由扩展通过 URL # 片段传入），密钥全部在前端派生：
  *   tokenHash = hex(SHA-256(token))                                  用于服务端查找用户
  *   encKey    = HMAC-SHA256(key = token, msg = "waymarktag:enc:v1")  AES-256-GCM 加解密
  *   macKey    = HMAC-SHA256(key = token, msg = "waymarktag:mac:v1")  请求 / 响应 HMAC 签名
  *
- * 接口：{地址}/api/waymarktag/data
- *   请求头：Authorization: Bearer <token>、X-WM-Timestamp（Unix 秒）、
- *           X-WM-Nonce（每次随机的 base64url 串）、X-WM-Signature
- *   请求签名串：METHOD \n /api/waymarktag/data \n TIMESTAMP \n NONCE \n hex(SHA-256(body))
- *               GET 的 body 为空字节；签名 = hex(HMAC-SHA256(macKey, 签名串))
- *   PUT 请求体：AES-256-GCM 加密后的信封
- *               { v: 1, alg: "AES-256-GCM", iv: <base64 12 字节>, ct: <base64 密文+认证标签> }
- *               附加认证数据 AAD = "waymarktag:sync:v1"，明文为 { version, theme, engine, pages }
- *               → 200 / 204 表示保存成功
- *   GET 响应：200 返回 { v: 1, iv, ct, ts, sig }，sig = HMAC-SHA256(macKey,
- *               "RESP\n/api/waymarktag/data\n<ts>\n<iv>\n<ct>")，客户端校验后解密
- *               404 表示该用户还没有保存过数据；401 / 403 表示 Token 无效或签名错误
+ * 请求头：Authorization: Bearer <token>、X-WM-Timestamp（Unix 秒）、
+ *         X-WM-Nonce（每次随机的 base64url 串）、X-WM-Signature
+ * 请求签名串：METHOD \n /api/waymarktag/data \n TIMESTAMP \n NONCE \n hex(SHA-256(body))
+ *             GET 的 body 为空字节；签名 = hex(HMAC-SHA256(macKey, 签名串))
+ * PUT 请求体：AES-256-GCM 加密后的信封
+ *             { v: 1, alg: "AES-256-GCM", iv: <base64 12 字节>, ct: <base64 密文+认证标签> }
+ *             附加认证数据 AAD = "waymarktag:sync:v1"，明文为 { version, theme, engine, pages }
+ *             → 200 / 204 表示保存成功
+ * GET 响应：200 返回 { v: 1, iv, ct, ts, sig }，sig = HMAC-SHA256(macKey,
+ *             "RESP\n/api/waymarktag/data\n<ts>\n<iv>\n<ct>")，客户端校验后解密
+ *             404 表示该用户还没有保存过数据；401 / 403 表示 Token 无效或签名错误
  *
- * 开启后，本地每次 saveState() 都会防抖推送到远端；扩展启动时会从远端拉取一次。
+ * 连接后，本地每次 saveState() 都会防抖推送到远端；启动时会从远端拉取一次。
+ * 本地存储只保存 Token 配置和最近一次同步的缓存。
  */
 import { reactive } from 'vue'
-import { extensionApi } from './browser'
+import { gcm } from '@noble/ciphers/aes.js'
+import { randomBytes } from '@noble/ciphers/utils.js'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
 import { sanitize } from './schema'
 import { replaceAll, setSaveHook, snapshot } from './store'
 import { toast } from './ui'
@@ -32,7 +37,6 @@ export const REMOTE_PATH = '/api/waymarktag/data'
 
 export const remote = reactive({
   enabled: false,
-  url: '',
   token: '',
   syncing: false,
   // idle | ok | error
@@ -41,41 +45,13 @@ export const remote = reactive({
   lastSyncAt: 0
 })
 
-/* ---------- 地址校验 ---------- */
-
-export function normalizeRemoteUrl(value) {
-  const raw = String(value || '').trim()
-  if (!raw) return ''
-  let candidate = raw
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) candidate = 'https://' + candidate
-  try {
-    const parsed = new URL(candidate)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
-    const host = parsed.hostname
-    if (!host) return ''
-    if (/\s/.test(host)) return ''
-    // 允许 localhost、域名和 IPv4 / IPv6，拒绝 "not a url" 这类无效主机
-    if (host !== 'localhost' && host.indexOf('.') === -1 && host.indexOf(':') === -1) return ''
-    const pathname = parsed.pathname.replace(/\/+$/, '')
-    return parsed.origin + pathname
-  } catch (e) {
-    return ''
-  }
-}
-
-export function validateRemoteConfig(url, token) {
-  const normalized = normalizeRemoteUrl(url)
-  if (!normalized) return { ok: false, error: '请输入有效的地址（http:// 或 https://）' }
-  const trimmed = String(token || '').trim()
+export function validateToken(value) {
+  const trimmed = String(value || '').trim()
   if (!trimmed) return { ok: false, error: '请输入用户 Token' }
-  return { ok: true, url: normalized, token: trimmed }
+  return { ok: true, token: trimmed }
 }
 
-function endpointOf(base) {
-  return String(base || '').replace(/\/+$/, '') + REMOTE_PATH
-}
-
-/* ---------- 加密与签名（WebCrypto） ---------- */
+/* ---------- 加密与签名（纯 JS 实现，HTTP / HTTPS 页面都可用） ---------- */
 
 const ENC_LABEL = 'waymarktag:enc:v1'
 const MAC_LABEL = 'waymarktag:mac:v1'
@@ -84,10 +60,8 @@ const MAX_CLOCK_SKEW_SECONDS = 300
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-function ensureSubtle() {
-  const subtle = globalThis.crypto && globalThis.crypto.subtle
-  if (!subtle) throw new Error('当前环境不支持加密（需要扩展页面或 HTTPS）')
-  return subtle
+function utf8(text) {
+  return textEncoder.encode(text)
 }
 
 function bytesToBase64(bytes) {
@@ -123,41 +97,34 @@ function constantTimeEqual(a, b) {
   return diff === 0
 }
 
-let keyCache = { token: '', keys: null }
+let keyCache = { token: '', raw: null }
 
-async function deriveKeys(token) {
-  if (keyCache.token === token && keyCache.keys) return keyCache.keys
-  const subtle = ensureSubtle()
-  const tokenBytes = textEncoder.encode(token)
-  const baseKey = await subtle.importKey('raw', tokenBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const derive = async (label) => new Uint8Array(
-    await subtle.sign('HMAC', baseKey, textEncoder.encode(label))
-  )
-  const encRaw = await derive(ENC_LABEL)
-  const macRaw = await derive(MAC_LABEL)
-  const aesKey = await subtle.importKey('raw', encRaw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
-  const macKey = await subtle.importKey('raw', macRaw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const keys = { aesKey, macKey }
-  keyCache = { token, keys }
-  return keys
+/** encKey / macKey 都直接由 Token 做 HMAC-SHA256 派生；不依赖 WebCrypto，普通 HTTP 前端也能加解密 */
+function deriveRawKeys(token) {
+  if (keyCache.token === token && keyCache.raw) return keyCache.raw
+  const tokenBytes = utf8(token)
+  const raw = {
+    encKey: hmac(sha256, tokenBytes, utf8(ENC_LABEL)),
+    macKey: hmac(sha256, tokenBytes, utf8(MAC_LABEL))
+  }
+  keyCache = { token, raw }
+  return raw
 }
 
-async function sha256Hex(bytes) {
-  const subtle = ensureSubtle()
-  return bytesToHex(new Uint8Array(await subtle.digest('SHA-256', bytes)))
+function sha256Hex(bytes) {
+  return bytesToHex(sha256(bytes))
 }
 
-async function signHex(macKey, text) {
-  const subtle = ensureSubtle()
-  return bytesToHex(new Uint8Array(await subtle.sign('HMAC', macKey, textEncoder.encode(text))))
+function hmacSha256Hex(macKey, text) {
+  return bytesToHex(hmac(sha256, macKey, utf8(text)))
 }
 
-async function buildSignedHeaders(keys, token, method, bodyBytes) {
+function buildSignedHeaders(keys, token, method, bodyBytes) {
   const timestamp = String(Math.floor(Date.now() / 1000))
-  const nonce = bytesToBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(16)))
-  const bodyHash = await sha256Hex(bodyBytes)
+  const nonce = bytesToBase64Url(randomBytes(16))
+  const bodyHash = sha256Hex(bodyBytes)
   const canonical = [method, REMOTE_PATH, timestamp, nonce, bodyHash].join('\n')
-  const signature = await signHex(keys.macKey, canonical)
+  const signature = hmacSha256Hex(keys.macKey, canonical)
   return {
     Authorization: 'Bearer ' + token,
     'X-WM-Timestamp': timestamp,
@@ -167,6 +134,12 @@ async function buildSignedHeaders(keys, token, method, bodyBytes) {
 }
 
 /* ---------- 远端读写 ---------- */
+
+function httpError(message, status) {
+  const error = new Error(message)
+  error.status = status
+  return error
+}
 
 /** 尽量读出服务端返回的 { error, message } 细节，方便定位 401/403 的具体原因 */
 async function remoteErrorMessage(response, fallback) {
@@ -181,35 +154,35 @@ async function remoteErrorMessage(response, fallback) {
   return fallback
 }
 
-export async function fetchRemote(base, token) {
+export async function fetchRemote(token) {
   let keys
   try {
-    keys = await deriveKeys(token)
+    keys = deriveRawKeys(token)
   } catch (e) {
     throw new Error((e && e.message) || '初始化加密失败')
   }
-  const headers = await buildSignedHeaders(keys, token, 'GET', new Uint8Array(0))
+  const headers = buildSignedHeaders(keys, token, 'GET', new Uint8Array(0))
   headers.Accept = 'application/json'
 
   let response
   try {
-    response = await fetch(endpointOf(base), {
+    response = await fetch(REMOTE_PATH, {
       method: 'GET',
       headers,
       cache: 'no-store'
     })
   } catch (e) {
-    throw new Error('无法连接到远端地址')
+    throw new Error('无法连接到同步服务')
   }
   if (response.status === 404) return { found: false, data: null }
   if (response.status === 401 || response.status === 403) {
-    throw new Error(await remoteErrorMessage(response, 'Token 无效或没有权限'))
+    throw httpError(await remoteErrorMessage(response, 'Token 无效或没有权限'), response.status)
   }
   if (response.status === 429) {
-    throw new Error(await remoteErrorMessage(response, '请求过于频繁，请稍后再试'))
+    throw httpError(await remoteErrorMessage(response, '请求过于频繁，请稍后再试'), response.status)
   }
   if (!response.ok) {
-    throw new Error(await remoteErrorMessage(response, '远端返回 HTTP ' + response.status))
+    throw httpError(await remoteErrorMessage(response, '远端返回 HTTP ' + response.status), response.status)
   }
 
   let envelope
@@ -229,20 +202,15 @@ export async function fetchRemote(base, token) {
     throw new Error('远端响应时间戳异常，请校准设备时间')
   }
   const canonical = ['RESP', REMOTE_PATH, timestamp, envelope.iv, envelope.ct].join('\n')
-  const expected = await signHex(keys.macKey, canonical)
+  const expected = hmacSha256Hex(keys.macKey, canonical)
   if (!constantTimeEqual(expected, envelope.sig.toLowerCase())) {
     throw new Error('远端响应签名校验失败')
   }
 
   let plainText
   try {
-    const subtle = ensureSubtle()
-    const plainBuf = await subtle.decrypt(
-      { name: 'AES-GCM', iv: base64ToBytes(envelope.iv), additionalData: AAD, tagLength: 128 },
-      keys.aesKey,
-      base64ToBytes(envelope.ct)
-    )
-    plainText = textDecoder.decode(plainBuf)
+    const plain = gcm(keys.encKey, base64ToBytes(envelope.iv), AAD).decrypt(base64ToBytes(envelope.ct))
+    plainText = textDecoder.decode(plain)
   } catch (e) {
     throw new Error('远端数据解密失败（Token 不匹配或数据已损坏）')
   }
@@ -258,109 +226,105 @@ export async function fetchRemote(base, token) {
   return { found: true, data }
 }
 
-export async function putRemote(base, token, payload) {
+export async function putRemote(token, payload) {
   if (!payload || !Array.isArray(payload.pages)) throw new Error('要同步的数据格式不正确')
 
   let keys
   try {
-    keys = await deriveKeys(token)
+    keys = deriveRawKeys(token)
   } catch (e) {
     throw new Error((e && e.message) || '初始化加密失败')
   }
 
   let envelopeText
   try {
-    const subtle = ensureSubtle()
-    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12))
-    const cipherBuf = await subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: AAD, tagLength: 128 },
-      keys.aesKey,
-      textEncoder.encode(JSON.stringify(payload))
-    )
+    const iv = randomBytes(12)
+    const cipherBytes = gcm(keys.encKey, iv, AAD).encrypt(textEncoder.encode(JSON.stringify(payload)))
     envelopeText = JSON.stringify({
       v: 1,
       alg: 'AES-256-GCM',
       iv: bytesToBase64(iv),
-      ct: bytesToBase64(new Uint8Array(cipherBuf))
+      ct: bytesToBase64(cipherBytes)
     })
   } catch (e) {
     throw new Error('数据加密失败')
   }
 
   const bodyBytes = textEncoder.encode(envelopeText)
-  const headers = await buildSignedHeaders(keys, token, 'PUT', bodyBytes)
+  const headers = buildSignedHeaders(keys, token, 'PUT', bodyBytes)
   headers['Content-Type'] = 'application/json'
   headers.Accept = 'application/json'
 
   let response
   try {
-    response = await fetch(endpointOf(base), {
+    response = await fetch(REMOTE_PATH, {
       method: 'PUT',
       headers,
       body: bodyBytes,
       cache: 'no-store'
     })
   } catch (e) {
-    throw new Error('无法连接到远端地址')
+    throw new Error('无法连接到同步服务')
   }
   if (response.status === 401 || response.status === 403) {
-    throw new Error(await remoteErrorMessage(response, 'Token 无效或没有权限'))
+    throw httpError(await remoteErrorMessage(response, 'Token 无效或没有权限'), response.status)
   }
   if (response.status === 429) {
-    throw new Error(await remoteErrorMessage(response, '请求过于频繁，请稍后再试'))
+    throw httpError(await remoteErrorMessage(response, '请求过于频繁，请稍后再试'), response.status)
   }
   if (!response.ok) {
-    throw new Error(await remoteErrorMessage(response, '远端返回 HTTP ' + response.status))
+    throw httpError(await remoteErrorMessage(response, '远端返回 HTTP ' + response.status), response.status)
   }
 }
 
 /* ---------- 配置持久化 ---------- */
 
 function persistConfig() {
-  const cfg = { enabled: remote.enabled, url: remote.url, token: remote.token }
+  const cfg = { token: remote.token }
   try { localStorage.setItem(REMOTE_KEY, JSON.stringify(cfg)) } catch (e) { /* 忽略 */ }
-  const api = extensionApi()
-  if (!api) return
+}
+
+/** 扩展打开前端时会在 URL # 里带 wm_token；读取后保存并清掉地址栏里的 hash */
+function adoptTokenFromHash() {
   try {
-    const result = api.storage.local.set({ [REMOTE_KEY]: cfg })
-    if (result && typeof result.catch === 'function') result.catch(() => {})
+    const raw = location.hash.startsWith('#') ? location.hash.slice(1) : ''
+    if (!raw) return false
+    const params = new URLSearchParams(raw)
+    const token = params.get('wm_token')
+    if (!token || !token.trim()) return false
+    remote.token = token.trim()
+    remote.enabled = true
+    persistConfig()
+    params.delete('wm_token')
+    const rest = params.toString()
+    history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''))
+    return true
   } catch (e) {
-    /* 忽略写失败 */
+    return false
   }
 }
 
 export async function loadRemoteConfig() {
+  if (adoptTokenFromHash()) return
   let raw = null
-  const api = extensionApi()
-  if (api) {
-    try {
-      const bag = await api.storage.local.get(REMOTE_KEY)
-      if (bag && bag[REMOTE_KEY] != null) raw = bag[REMOTE_KEY]
-    } catch (e) {
-      /* 读不到就走下面的镜像 */
-    }
-  }
-  if (raw == null) {
-    try { raw = localStorage.getItem(REMOTE_KEY) } catch (e) { raw = null }
-  }
+  try { raw = localStorage.getItem(REMOTE_KEY) } catch (e) { raw = null }
   if (raw == null) return
 
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
     if (!parsed || typeof parsed !== 'object') return
-    remote.url = typeof parsed.url === 'string' ? parsed.url : ''
     remote.token = typeof parsed.token === 'string' ? parsed.token : ''
-    remote.enabled = Boolean(parsed.enabled) && !!remote.url && !!remote.token
+    // 没有本地模式：只要存有 Token 就视为已配置并启用同步
+    remote.enabled = Boolean(remote.token)
   } catch (e) {
-    /* 配置损坏就当作未开启 */
+    /* 配置损坏就当作未配置 */
   }
 }
 
-/* ---------- 开启 / 关闭 ---------- */
+/* ---------- 配置 ---------- */
 
-export function enableRemote(url, token) {
+export function enableRemote(token) {
   remote.enabled = true
-  remote.url = url
   remote.token = token
   remote.status = 'idle'
   remote.error = ''
@@ -368,13 +332,16 @@ export function enableRemote(url, token) {
   persistConfig()
 }
 
-export function disableRemote() {
+/** 清空连接配置（回到未配置状态，入口连接页会要求重新填写） */
+export function clearRemoteConfig() {
   window.clearTimeout(pushTimer)
   pushTimer = 0
   pushQueued = false
   remote.enabled = false
+  remote.token = ''
   remote.status = 'idle'
   remote.error = ''
+  remote.lastSyncAt = 0
   persistConfig()
 }
 
@@ -426,7 +393,7 @@ async function runPush(silent) {
   remote.syncing = true
   const hadError = remote.status === 'error'
   try {
-    await putRemote(remote.url, remote.token, snapshot())
+    await putRemote(remote.token, snapshot())
     remote.status = 'ok'
     remote.error = ''
     remote.lastSyncAt = Date.now()
@@ -444,7 +411,7 @@ async function runPush(silent) {
   }
 }
 
-/** 立即把当前本地数据推送到远端（供面板里的手动推送使用） */
+/** 立即把当前本地数据推送到远端（供入口连接页首次上传使用） */
 export async function pushNow() {
   window.clearTimeout(pushTimer)
   pushTimer = 0
@@ -458,22 +425,24 @@ export function initRemote() {
   setSaveHook(onLocalSaved)
 }
 
-/** 已开启自托管时，启动后从远端拉取一次；远端为空则上传本地 */
+/** 启动后从远端拉取一次；远端为空则上传当前数据。返回 { ok, status?, error? } */
 export async function syncOnStartup() {
-  if (!remote.enabled || !remote.url || !remote.token) return
+  if (!remote.enabled || !remote.token) return { ok: false, unconfigured: true }
   try {
-    const { found, data } = await fetchRemote(remote.url, remote.token)
+    const { found, data } = await fetchRemote(remote.token)
     if (found) {
       if (JSON.stringify(snapshot()) !== JSON.stringify(data)) applyPulledRemote(data)
       remote.status = 'ok'
       remote.error = ''
       remote.lastSyncAt = Date.now()
-      return
+      return { ok: true }
     }
   } catch (e) {
     remote.status = 'error'
     remote.error = (e && e.message) || '同步失败'
-    return
+    return { ok: false, status: e && e.status, error: remote.error }
   }
   await runPush(true)
+  if (remote.status === 'error') return { ok: false, error: remote.error }
+  return { ok: true }
 }

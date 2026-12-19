@@ -6,6 +6,8 @@ export const ui = reactive({
   prompt: { open: false, title: '', label: '名称', value: '', error: '', onOk: null },
   confirm: { open: false, title: '', message: '', okLabel: '确认', danger: false, onOk: null },
   settings: { open: false },
+  // 入口连接整页：未配置自托管地址 / Token 时强制显示；同步失败时也可手动打开
+  connect: { open: false, error: '' },
   move: {
     open: false,
     title: '',

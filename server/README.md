@@ -15,9 +15,6 @@
 ```
 server/
 ├─ pom.xml
-├─ scripts/
-│  ├─ make-token.mjs            生成用户 Token + 创建用户的 SQL
-│  └─ json-to-sql.mjs           导出 JSON → 同目录 SQL（含用户、永久 Token、分页/节点/链接）
 └─ src/
    ├─ main/
    │  ├─ java/com/waymarktag/sync/
@@ -42,10 +39,10 @@ server/
    │  │     ├─ SyncResponse.java
    │  │     └─ GlobalExceptionHandler.java
    │  └─ resources/
-   │     ├─ application.yml                 公共配置（默认激活 dev、端口、日志级别/目录）
+   │     ├─ application.yml                 公共配置（默认激活 dev、端口、日志级别）
    │     ├─ application-dev.yml             dev：连 101.200.220.106 的映射端口
-   │     ├─ application-prod.yml            prod：用 1Panel 容器名寻址
-   │     └─ logback-spring.xml              日志输出与按天压缩归档
+   │     ├─ application-prod.yml            prod：连 101.200.220.106 的宿主机映射端口
+   │     └─ logback-spring.xml              日志输出、级别与按天压缩归档
    ├─ db/
    │  └─ schema.sql                        建表脚本（纯 SQL，DBX / DataGrip / psql 均可直接执行）
    └─ test/…                               加密算法向量测试 + 同步服务 / 容器装配测试
@@ -53,7 +50,7 @@ server/
 
 ## 安全设计
 
-加密和签名算法与扩展端（WebCrypto）一致，Token 由用户填写并随请求携带：
+加密和签名算法与前端页面一致（标准 HMAC-SHA256 / AES-256-GCM，前端用纯 JS 实现），Token 由用户填写并随请求携带：
 
 ```
 tokenHash = hex(SHA-256(token))                                   服务端按它查用户
@@ -108,6 +105,7 @@ GET 的 body 为空字节（`hex(SHA-256(""))`）。服务端先校验签名，�
 
   `sig = HMAC-SHA256(macKey, "RESP\n/api/waymarktag/data\n<ts>\n<iv>\n<ct>")`，扩展端校验签名和时间戳后才解密。远端无数据返回 `404`。
 - 认证 / 签名 / 时间戳 / 重放失败统一返回 `401`，请求体格式错误 `400`，超限 `413`，限流 `429`，响应体均为 `{ "error": "...", "message": "..." }`。
+- 接口开启 CORS（`/api/**`，允许任意来源及 `Authorization` / `Content-Type` / `X-WM-*` 请求头），浏览器扩展页面可以直接跨域调用，无需在 manifest 中申请 host 权限。
 
 > 生产部署请务必在反向代理上启用 HTTPS（Let's Encrypt / 云厂商证书等），否则 Bearer Token 会在链路上明文传输。
 
@@ -157,7 +155,7 @@ docker exec -i 1Panel-postgresql-G4ls psql -U user_rDCPm3 -d waymarktag < server
 - 应用启动时不会自动建库、建表，也不会写入任何数据；库/表需按上面手动准备。
 - 1Panel 的 Redis 如果设置了密码，把密码填到对应 profile 配置文件的 `spring.data.redis.password`。
 - 两个容器端口已映射到 `0.0.0.0`，所以 jar 在宿主机或其它机器上通过 `101.200.220.106:5432 / 6379` 就能访问。
-- 如果应用也要放进 Docker，需在启动应用容器时加入这两个容器所在的网络（用 `docker inspect 1Panel-postgresql-G4ls -f '{{json .NetworkSettings.Networks}}'` 查网络名，例如 `-p 8923:8923 --network <网络名>`），并使用 `prod` profile（`--spring.profiles.active=prod`），配置里的主机是容器名 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm`。
+- 如果应用也要放进 Docker，需在启动应用容器时加入这两个容器所在的网络（用 `docker inspect 1Panel-postgresql-G4ls -f '{{json .NetworkSettings.Networks}}'` 查网络名，例如 `-p 8923:8923 --network <网络名>`），此时才可以把配置里的主机改成容器名 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm`；宿主机直接跑 jar 必须用 `101.200.220.106`。
 
 ### 2. 构建 jar
 
@@ -175,9 +173,9 @@ mvn -B package
 | --- | --- | --- | --- |
 | `src/main/resources/application.yml` | 是 | 公共配置（端口 8923、默认激活 `dev`、`waymarktag.*` 参数） | — |
 | `src/main/resources/application-dev.yml` | **否（已 gitignore）** | dev：jar 直接运行 | `101.200.220.106:5432` / `101.200.220.106:6379` |
-| `src/main/resources/application-prod.yml` | **否（已 gitignore）** | prod：应用容器与数据库容器同 Docker 网络 | 容器名 `1Panel-postgresql-G4ls:5432` / `1Panel-redis-Nekm:6379` |
+| `src/main/resources/application-prod.yml` | **否（已 gitignore）** | prod：jar 直接运行在宿主机（经映射端口连库 / Redis） | `101.200.220.106:5432` / `101.200.220.106:6379` |
 
-`application-dev.yml` 和 `application-prod.yml` 含数据库 / Redis 密码，已加入 `.gitignore` 不提交到 git。新环境拉下代码后，先按下面的模板创建这两个文件（dev 和 prod 结构相同，prod 只需把数据库 / Redis 的 host 换成容器名 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm`），把账号密码改成实际值，再执行 `mvn -B package`（文件在打包时会被打进 jar）。
+`application-dev.yml` 和 `application-prod.yml` 含数据库 / Redis 密码，已加入 `.gitignore` 不提交到 git。新环境拉下代码后，先按下面的模板创建这两个文件（dev 和 prod 结构相同，默认都用 `101.200.220.106`；只有应用放进 Docker 并与数据库容器同网络时，才把 host 换成容器名 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm`），把账号密码改成实际值，再执行 `mvn -B package`（文件在打包时会被打进 jar）。
 
 **模板**（以 `application-dev.yml` 为例，jar 直接运行，连 101.200.220.106 的映射端口）：
 
@@ -205,7 +203,7 @@ java -jar target/waymarktag-sync-server-1.0.0.jar
 # 等价于 --spring.profiles.active=dev
 ```
 
-**prod：应用容器与数据库容器处于同一 Docker 网络（用容器名寻址）**
+**prod：jar 直接运行在宿主机（连 `101.200.220.106` 映射端口）**
 
 ```bash
 java -jar target/waymarktag-sync-server-1.0.0.jar --spring.profiles.active=prod
@@ -220,22 +218,28 @@ echo $! > waymarktag-sync.pid
 # 停止：kill $(cat waymarktag-sync.pid)
 ```
 
-> 必须先 `cd` 到 jar 所在目录再启动：日志目录是相对工作目录的 `./logs`，这样日志才会落在 jar 同目录的 `logs/`。日志由 logback 写入文件，不再需要把 nohup 输出重定向到文件。
+> 日志目录由启动类在 Logger 初始化前按 jar 所在位置确定（`-Dwaymarktag.log.dir=...` 或 `-Dlogging.file.path=...` 可覆盖），**不再依赖启动时的工作目录**：用 `java -jar` 启动时固定写到 jar 同目录的 `logs/`。日志由 logback 写入文件，`nohup` 输出重定向到 `/dev/null` 即可。
 
 注意事项：
 - 需要 JDK 21；jar 需已上传到该路径且未改名（`waymarktag-sync-server-1.0.0.jar`）。
 - `<your-path>/...` 是 Linux / Git Bash 写法；Windows PowerShell / cmd 中要写成 `D:\your-path\waymarktag-sync-server-1.0.0.jar` 形式。
-- `application-prod.yml` 里的数据库 / Redis 主机是容器名 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm`：启动进程必须在同一个 Docker 网络里（或同网络内的容器里），否则无法解析主机名（UnknownHostException）。如果直接在宿主机上 `java -jar` 运行，把 prod 配置里的 host 改成 `101.200.220.106`，或改为容器方式启动。
+- `application-prod.yml` 里的数据库 / Redis 主机是 `101.200.220.106`（宿主机映射端口），不要写成 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm` 这类容器名：容器名只能在同一个 Docker 网络内的容器里解析，宿主机上直接 `java -jar` 会报 UnknownHostException，所有带鉴权的请求都会返回 HTTP 500。
 - 启动日志出现 `The following 1 profile is active: "prod"`、Tomcat 监听 8923 即成功。
 
 ### 日志
 
-- 当天运行日志：`logs/waymarktag-sync.log`（同时输出到控制台）。
-- 历史归档：每天滚动一次，自动 gzip 压缩为 `logs/年/月/日/waymarktag-sync.log.gz`，例如 `logs/2026/12/19/waymarktag-sync.log.gz`。
-- 日志目录：`logging.file.path: ./logs`（相对启动时的工作目录）。
-  - 开发时在 `server` 目录下启动（`mvn spring-boot:run` 或 `java -jar target/...`）→ `server/logs/`（已 gitignore）。
-  - 生产按上面 `cd <jar目录>` 后 nohup 启动 → jar 同目录的 `logs/`。
-- 默认级别 `INFO`：记录启动信息、GET / PUT 同步成功（用户 id、分页数、字节数）、被拒绝请求（WARN：401/400/429 等）和异常堆栈；不会记录 Token 和同步数据明文。
+- 当天运行日志：`<日志目录>/waymarktag-sync.log`（同时输出到控制台），启动完成后最后一行 INFO 会打印日志文件的绝对路径。
+- 历史归档：每天滚动一次，自动 gzip 压缩为 `<日志目录>/年/月/日/waymarktag-sync.log.gz`，例如 `logs/2026/12/19/waymarktag-sync.log.gz`。
+- 日志目录：
+  - 生产用 `java -jar ...` 启动 → **jar 同目录的 `logs/`**（与从哪个目录启动、是否 `cd` 无关）。
+  - 开发时（`target/classes` 或 Maven 多 classpath）→ 工作目录的 `./logs`（建议在 `server` 目录下启动，即 `server/logs/`，已 gitignore）。
+  - 可用 `-Dwaymarktag.log.dir=/path/to/logs` 或 `-Dlogging.file.path=/path/to/logs` 显式覆盖。
+- 级别：`root=WARN`，`com.waymarktag.sync=INFO`。
+  - INFO：启动信息、GET / PUT 同步成功（用户 id、分页数、字节数）。
+  - WARN：被拒绝的请求（401/400/429 等）。
+  - ERROR：未预期异常及堆栈。
+  - 框架（Spring / Hikari / Tomcat 等）INFO 全部关闭，不记录 Token 和同步数据明文，日志量很小。
+- 如果服务器上看不到日志，先确认已换成新 jar（旧 jar 没有 `logback-spring.xml`，只打控制台）；新 jar 即使 `> /dev/null 2>&1` 也会在 jar 同目录生成 `logs/waymarktag-sync.log`。
 - 如需调整级别，改 `application.yml` 的 `logging.level.*`（如排查问题临时设为 `DEBUG`）。
 
 ### 4. 手动建库建表
@@ -254,22 +258,30 @@ psql -h 101.200.220.106 -p 5432 -U user_rDCPm3 -d postgres  -c "CREATE DATABASE 
 psql -h 101.200.220.106 -p 5432 -U user_rDCPm3 -d waymarktag -f server/db/schema.sql
 ```
 
-## 创建用户
+## 创建用户 / 设置 Token
 
 在装有 Node 的机器上执行：
 
 ```bash
-node server/scripts/make-token.mjs alice
+# 随机生成 Token
+node scripts/make-token.mjs alice
+
+# 使用自己记得住的值（如密码，至少 8 个字符，建议 12 位以上）
+node scripts/make-token.mjs alice --token 我的密码123456
 ```
 
-脚本会输出 token 和一条 `INSERT INTO wmt_user ...` 的 SQL，在数据库里执行即可。**Token 只显示这一次**，填入扩展「设置 → 数据 → 自托管」；数据库里只有它的摘要。
+脚本会输出 Token 和一条 `INSERT INTO wmt_user ... ON CONFLICT (username) DO UPDATE ...` 的 SQL，在数据库里执行即可：
+
+- 用户名不存在时创建用户；已存在时更新 `token_hash / mac_key`，**旧 Token 立即失效**（忘记 Token 时重新执行一次即可）。
+- Token 填到扩展入口的「连接自托管服务」整页连接界面里，填一次后浏览器会记住，不需要每次输入；数据库里只有它的摘要。
+- 不传 `--token` 时随机生成 32 字节 Token；传了 `--token` 就用你给的值，自己好记。
 
 ## 把导出的 JSON 导入为 SQL 数据
 
 在扩展设置里「导出」得到 JSON 文件后，把 JSON 和要导入的用户 id 传给脚本：
 
 ```bash
-node server/scripts/json-to-sql.mjs backup.json --user-id 1
+node scripts/json-to-sql.mjs backup.json --user-id 1
 ```
 
 - 默认在 JSON **同目录**生成同名 `.sql` 文件（`backup.json` → `backup.sql`），可用 `-o out.sql` 指定别的路径。

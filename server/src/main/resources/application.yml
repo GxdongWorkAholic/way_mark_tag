@@ -25,11 +25,10 @@ waymarktag:
     max-body-bytes: 1048576
 
 logging:
-  # 默认 INFO：启动信息、同步读写、错误日志；历史日志按天 gzip 压缩到 logs/年/月/日/
+  # 只保留关键信息：root=WARN 屏蔽框架噪声，com.waymarktag.sync=INFO 记录启动、同步读写和拒绝/异常
+  # 历史日志按天 gzip 压缩到 logs/年/月/日/
   level:
-    root: INFO
+    root: WARN
     com.waymarktag.sync: INFO
-  file:
-    # 相对启动时的工作目录：server 下启动 → server/logs；jar 同目录启动 → jar 同目录的 logs
-    path: ./logs
+  # 日志目录由启动类按 jar 所在目录设置（jar 同目录的 logs/，开发时工作目录 ./logs），无需在此配置
 

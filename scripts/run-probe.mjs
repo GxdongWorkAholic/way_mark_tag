@@ -68,7 +68,7 @@ async function main() {
     process.exit(1)
   }
 
-  const server = spawn(process.execPath, [path.join(root, 'scripts', 'dev-server.mjs'), String(PORT)], {
+  const server = spawn(process.execPath, [path.join(root, 'scripts', 'dev-server.mjs'), String(PORT), 'web'], {
     stdio: ['ignore', 'pipe', 'inherit']
   })
   await waitForServer(server)
