@@ -10,8 +10,9 @@ output/
 # 本地调试产物
 .shots/
 
-# Spring Boot 构建产物
+# Spring Boot 构建产物与运行日志
 server/target/
+server/logs/
 server/.env
 
 # Spring Boot 环境配置（含数据库 / Redis 密码，不入库；模板见 server/README.md）

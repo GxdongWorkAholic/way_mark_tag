@@ -42,9 +42,10 @@ server/
    │  │     ├─ SyncResponse.java
    │  │     └─ GlobalExceptionHandler.java
    │  └─ resources/
-   │     ├─ application.yml                 公共配置（默认激活 dev）
+   │     ├─ application.yml                 公共配置（默认激活 dev、端口、日志级别/目录）
    │     ├─ application-dev.yml             dev：连 101.200.220.106 的映射端口
-   │     └─ application-prod.yml            prod：用 1Panel 容器名寻址
+   │     ├─ application-prod.yml            prod：用 1Panel 容器名寻址
+   │     └─ logback-spring.xml              日志输出与按天压缩归档
    ├─ db/
    │  └─ schema.sql                        建表脚本（纯 SQL，DBX / DataGrip / psql 均可直接执行）
    └─ test/…                               加密算法向量测试 + 同步服务 / 容器装配测试
@@ -210,17 +211,32 @@ java -jar target/waymarktag-sync-server-1.0.0.jar
 java -jar target/waymarktag-sync-server-1.0.0.jar --spring.profiles.active=prod
 ```
 
-上传到服务器后的启动示例（Linux / Git Bash 路径）：
+上传到服务器后的启动示例（Linux / Git Bash 路径，后台运行 + 日志落盘）：
 
 ```bash
-java -jar <your-path>/waymarktag-sync-server-1.0.0.jar --spring.profiles.active=prod
+cd <your-path>
+nohup java -jar waymarktag-sync-server-1.0.0.jar --spring.profiles.active=prod > /dev/null 2>&1 &
+echo $! > waymarktag-sync.pid
+# 停止：kill $(cat waymarktag-sync.pid)
 ```
+
+> 必须先 `cd` 到 jar 所在目录再启动：日志目录是相对工作目录的 `./logs`，这样日志才会落在 jar 同目录的 `logs/`。日志由 logback 写入文件，不再需要把 nohup 输出重定向到文件。
 
 注意事项：
 - 需要 JDK 21；jar 需已上传到该路径且未改名（`waymarktag-sync-server-1.0.0.jar`）。
 - `<your-path>/...` 是 Linux / Git Bash 写法；Windows PowerShell / cmd 中要写成 `D:\your-path\waymarktag-sync-server-1.0.0.jar` 形式。
 - `application-prod.yml` 里的数据库 / Redis 主机是容器名 `1Panel-postgresql-G4ls` / `1Panel-redis-Nekm`：启动进程必须在同一个 Docker 网络里（或同网络内的容器里），否则无法解析主机名（UnknownHostException）。如果直接在宿主机上 `java -jar` 运行，把 prod 配置里的 host 改成 `101.200.220.106`，或改为容器方式启动。
 - 启动日志出现 `The following 1 profile is active: "prod"`、Tomcat 监听 8923 即成功。
+
+### 日志
+
+- 当天运行日志：`logs/waymarktag-sync.log`（同时输出到控制台）。
+- 历史归档：每天滚动一次，自动 gzip 压缩为 `logs/年/月/日/waymarktag-sync.log.gz`，例如 `logs/2026/12/19/waymarktag-sync.log.gz`。
+- 日志目录：`logging.file.path: ./logs`（相对启动时的工作目录）。
+  - 开发时在 `server` 目录下启动（`mvn spring-boot:run` 或 `java -jar target/...`）→ `server/logs/`（已 gitignore）。
+  - 生产按上面 `cd <jar目录>` 后 nohup 启动 → jar 同目录的 `logs/`。
+- 默认级别 `INFO`：记录启动信息、GET / PUT 同步成功（用户 id、分页数、字节数）、被拒绝请求（WARN：401/400/429 等）和异常堆栈；不会记录 Token 和同步数据明文。
+- 如需调整级别，改 `application.yml` 的 `logging.level.*`（如排查问题临时设为 `DEBUG`）。
 
 ### 4. 手动建库建表
 
