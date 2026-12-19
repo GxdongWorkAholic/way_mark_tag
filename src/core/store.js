@@ -193,25 +193,39 @@ export async function loadState() {
   return state
 }
 
-export function saveState() {
-  const payload = {
+let saveHook = null
+
+/** 本地持久化完成后触发（自托管同步用），传入本次保存的数据快照 */
+export function setSaveHook(fn) {
+  saveHook = typeof fn === 'function' ? fn : null
+}
+
+export function snapshot() {
+  return {
     version: 3,
     theme: state.theme,
     engine: state.engine,
     pages: clone(state.pages)
   }
+}
+
+export function saveState() {
+  const payload = snapshot()
 
   // localStorage 只作同步镜像：首屏 theme-boot 需要同步读到主题
   try { localStorage.setItem(STORE_KEY, JSON.stringify(payload)) } catch (e) { /* 忽略 */ }
 
   const api = extensionApi()
-  if (!api) return
-  try {
-    const result = api.storage.local.set({ [STORE_KEY]: payload })
-    if (result && typeof result.catch === 'function') result.catch(() => {})
-  } catch (e) {
-    /* 忽略写失败 */
+  if (api) {
+    try {
+      const result = api.storage.local.set({ [STORE_KEY]: payload })
+      if (result && typeof result.catch === 'function') result.catch(() => {})
+    } catch (e) {
+      /* 忽略写失败 */
+    }
   }
+
+  if (saveHook) saveHook(payload)
 }
 
 /* ---------- 分页与节点操作 ---------- */

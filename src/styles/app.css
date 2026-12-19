@@ -1374,6 +1374,82 @@ dialog.settings[open] {
   gap: 8px;
 }
 
+.data-actions-single { grid-template-columns: 1fr; }
+
+/* self-hosted remote sync */
+
+.remote-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  word-break: break-word;
+}
+
+.remote-status i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.remote-status.is-ok i { background: var(--accent); }
+.remote-status.is-ok span { color: var(--text-2); }
+
+.remote-status.is-busy i {
+  background: var(--accent);
+  animation: remote-pulse 900ms ease-in-out infinite;
+}
+
+.remote-status.is-error i { background: #e5484d; }
+.remote-status.is-error span { color: #e5484d; }
+
+@keyframes remote-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+dialog.remote-panel {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+}
+
+.remote-panel input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.remote-panel .dlg-head { padding: 20px 22px 0; }
+
+.remote-panel .dlg-head h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.remote-body { padding: 4px 22px 0; }
+
+.remote-error { margin-top: 12px; }
+
+.remote-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 18px 22px 22px;
+}
+
+.remote-foot .od-fill { flex: 1 1 0; }
+
+.remote-disconnect { color: #e5484d; }
+
+.field input:disabled { opacity: 0.6; }
+.dlg-close:disabled { opacity: 0.45; }
+
 /* page management */
 
 .pm-list { display: grid; gap: 6px; }

@@ -31,6 +31,7 @@ WayMarkTag/
 │  ├─ core/
 │  │  ├─ schema.js             数据结构 + sanitize / 导入清洗（与原型一致）
 │  │  ├─ store.js              响应式状态、持久化、分页/节点/移动等动作
+│  │  ├─ remote.js             自托管远端同步（拉取 / 自动推送 / 配置）
 │  │  ├─ ui.js                 弹窗、菜单、Toast 的 UI 状态
 │  │  ├─ menus.js              右键菜单 / 移动复制对话框 / 打开节点
 │  │  ├─ browser.js            browser.* / chrome.* 适配 + 打开链接
@@ -50,6 +51,9 @@ WayMarkTag/
 │  │  ├─ chrome/               Chrome 产物（直接加载这个目录）
 │  │  └─ firefox/              Firefox 产物
 │  └─ release/                 .zip / .crx / .xpi / .pem
+├─ server/                      自托管同步后端（Spring Boot 4.2 + PostgreSQL + Redis）
+│  ├─ scripts/make-token.mjs    生成用户 Token 与建用户 SQL
+│  └─ scripts/json-to-sql.mjs   导出 JSON → PostgreSQL 导入 SQL
 └─ open_design/                原始单文件原型（设计基准）
 ```
 
@@ -85,7 +89,7 @@ npm run package         # 先构建两个产物，再打包
 
 - **.crx 不能直接装**：现代 Chrome 只允许从商店安装，拖拽 off-store 的 CRX 会被拒绝（企业策略或 Linux 开发者模式除外）。日常还是用「加载已解压的扩展程序」；CRX 主要用于分发存档、上架素材。
 - **.xpi 未签名**：正式版 Firefox 会拒绝安装未签名扩展，只有 Developer Edition / Nightly（或 `about:config` 里 `xpinstall.signatures.required=false`）能装。要正式分发得走 `web-ext sign` 或上架 AMO（需要 AMO 账号）。
-- **数据声明**：`manifests/manifest.firefox.json` 里已按 AMO 要求声明 `browser_specific_settings.gecko.data_collection_permissions.required = ["none"]`（扩展不收集、不传输任何数据），`strict_min_version` 为 140（该声明只有 Firefox 140+ 认识）。
+- **数据声明**：`manifests/manifest.firefox.json` 里已按 AMO 要求声明 `browser_specific_settings.gecko.data_collection_permissions.required = ["none"]`（扩展默认不收集、不传输任何数据；自托管同步只会在用户主动开启后把数据发往用户自己填写的地址），`strict_min_version` 为 140（该声明只有 Firefox 140+ 认识）。
 - **主页覆盖**：Firefox 版额外声明了 `chrome_settings_overrides.homepage`，安装后「设置 → 主页」里的「主页和新窗口」「新标签页」下拉都会出现本插件（Firefox 152+）。Firefox 会把主页一并指向扩展页面（可在设置里改回）；Chrome 版不声明该键，避免改动 Chrome 的主页设置。
 
 ## 加载到浏览器
@@ -119,6 +123,29 @@ npm run package         # 先构建两个产物，再打包
 - 导出 / 导入仍是本地 JSON 文件，格式与原型完全一致
 - **导入是全量替换**：整份数据（分页、文件夹、网站、主题、搜索引擎）被备份内容覆盖，不做合并
 - 页面文字默认不可选中（`user-select: none`），只有输入框/文本域例外——那是编辑必需
+
+### 自托管同步
+
+设置 →「数据」→「自托管」可配置远端地址和用户 Token，点击后弹出居中的配置面板：
+
+- 连接时先 `GET` 远端该 Token 用户名下的数据：有数据则确认后用远端覆盖本地；远端为空（404）则把本地数据上传
+- 开启后，本地每次保存（增删改网站/文件夹/分页、换主题、换引擎、导入等）都会自动 `PUT` 到远端；扩展启动时也会拉取一次远端数据
+- 配置单独存在 `chrome.storage.local` 的 `waymarktag-remote.v1`（含 Token，**不写入导出备份**）
+- 扩展通过 `optional_host_permissions` 在连接时按地址申请对应域名的访问权限
+
+远端服务需要实现的接口（签名与加密协议 v1）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `{地址}/api/waymarktag/data` | 带 Bearer Token 与 HMAC 签名请求头。200 返回 `{ v, iv, ct, ts, sig }`（加密信封 + 响应签名），404 表示该用户还没有数据；401/403 表示 Token 无效或签名错误 |
+| `PUT` | `{地址}/api/waymarktag/data` | 同样的认证和签名请求头，请求体为 AES-256-GCM 加密后的信封 `{ v: 1, alg, iv, ct }`，200/204 表示保存成功 |
+
+- 密钥全部由 Token 在扩展端派生：`encKey = HMAC-SHA256(token, "waymarktag:enc:v1")` 用于 AES-256-GCM 加解密，`macKey = HMAC-SHA256(token, "waymarktag:mac:v1")` 用于签名；服务端只存 `SHA-256(token)` 摘要和 `macKey`，看不到明文数据。
+- 请求头：`Authorization: Bearer <token>`、`X-WM-Timestamp`（Unix 秒）、`X-WM-Nonce`（每次随机）、`X-WM-Signature`；签名串为 `METHOD\n/api/waymarktag/data\n<TIMESTAMP>\n<NONCE>\nhex(SHA-256(body))`，GET 的 body 为空字节。
+- 响应 `sig = HMAC-SHA256(macKey, "RESP\n/api/waymarktag/data\n<ts>\n<iv>\n<ct>")`，客户端校验签名和时间戳后才解密。
+- `{地址}` 为用户填写的服务地址（去掉末尾斜杠，可带路径前缀）。
+
+仓库自带 `server/` 下的 Spring Boot 4.2.1（JDK 21）实现，使用 PostgreSQL 16+ 与 Redis，部署方法、表结构和 JSON→SQL 导入脚本见 [server/README.md](server/README.md)。
 
 ## 和原型的差异
 
@@ -163,6 +190,6 @@ npm run package         # 先构建两个产物，再打包
 ## 已知限制
 
 - 图标仍是名称首字母色块，未支持真实 favicon（后续可用 `chrome-extension://<id>/_favicon/?pageUrl=…`，需 `favicon` 权限）
-- 数据仅存本机，换设备需导出/导入
+- 数据默认只存本机，换设备可导出/导入，或开启自托管同步（需要自行部署兼容上表接口的服务端）
 - 未做打包签名，Firefox 正式安装需要 `web-ext sign` 或上架 AMO
 - Firefox 版声明了主页覆盖，安装时 Firefox 会把主页指向扩展页面（可在「设置 → 主页」改回）

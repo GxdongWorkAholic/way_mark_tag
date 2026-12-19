@@ -2,15 +2,17 @@
   "manifest_version": 3,
   "name": "WayMarkTag",
   "short_name": "WayMarkTag",
-  "version": "1.0.1",
-  "description": "极简新标签页：时钟、多引擎搜索、可翻页的常用网站面板，数据只存本机。",
+  "version": "1.0.2",
+  "description": "极简新标签页：时钟、多引擎搜索、可翻页的常用网站面板，数据默认只存本机，可选自托管同步。",
   "chrome_url_overrides": {
     "newtab": "index.html"
   },
   "chrome_settings_overrides": {
     "homepage": "index.html"
   },
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "icons": {
     "16": "icons/16.png",
     "32": "icons/32.png",
@@ -22,11 +24,17 @@
       "id": "waymarktag@local",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     },
     "gecko_android": {
       "strict_min_version": "142.0"
     }
-  }
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

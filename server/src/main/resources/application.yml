@@ -1,0 +1,25 @@
+# 公共配置；环境差异见 application-dev.yml / application-prod.yml
+server:
+  port: 8923
+
+spring:
+  application:
+    name: waymarktag-sync
+  profiles:
+    # 不指定 profile 时默认 dev（jar 直接运行，连 101.200.220.106 的映射端口）
+    # 生产容器内用容器名寻址时加启动参数：--spring.profiles.active=prod
+    active: dev
+  datasource:
+    driver-class-name: org.postgresql.Driver
+
+waymarktag:
+  auth:
+    # 请求时间戳与服务端时间允许的最大偏差（秒），防止重放
+    max-clock-skew-seconds: 300
+    # 已使用 Nonce 在 Redis 中的保留时间（秒），需不小于 2 倍时间窗
+    nonce-ttl-seconds: 600
+    # 每个用户每分钟最大请求数，0 表示不限制
+    rate-limit-per-minute: 120
+  sync:
+    # 请求体上限（字节）
+    max-body-bytes: 1048576
