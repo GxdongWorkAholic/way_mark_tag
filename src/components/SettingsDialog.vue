@@ -1,5 +1,6 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { clearPageCache, formatBytes, pageCache, refreshPageCache } from '../core/cache'
 import { ENGINES, countNodes } from '../core/schema'
 import {
   addPagePrompt,
@@ -13,9 +14,32 @@ const dialogEl = ref(null)
 const listEl = ref(null)
 
 const draggingId = ref(null)
+const cacheBusy = ref(false)
+
+const cacheStatus = computed(() => {
+  if (!pageCache.supported) return '当前地址不是 HTTPS（也不是 localhost），浏览器不允许启用页面缓存'
+  if (!pageCache.count) {
+    return pageCache.registered ? '已启用，暂未缓存（下次打开时自动缓存）' : '已启用，首次打开后开始缓存'
+  }
+  return '已缓存 ' + pageCache.count + ' 个文件 · ' + formatBytes(pageCache.bytes)
+})
+
+const canClearCache = computed(() => pageCache.supported && pageCache.count > 0 && !cacheBusy.value)
+
+async function onClearPageCache() {
+  if (!canClearCache.value) return
+  cacheBusy.value = true
+  try {
+    await clearPageCache()
+    toast('页面缓存已清理')
+  } finally {
+    cacheBusy.value = false
+  }
+}
 
 watch(() => ui.settings.open, async (open) => {
   if (!open) return
+  refreshPageCache()
   await nextTick()
   if (dialogEl.value && !dialogEl.value.open) dialogEl.value.showModal()
 })
@@ -167,6 +191,21 @@ onBeforeUnmount(() => {
       </div>
       <button type="button" class="btn btn-block" id="addPageBtn" @click="addPagePrompt">新增分页</button>
       <p class="hint">拖动分页左侧的手柄可调整顺序。</p>
+
+      <h3>页面缓存</h3>
+      <div class="cache-box" id="pageCacheBox">
+        <div class="cache-row">
+          <span class="cache-status" id="pageCacheStatus">{{ cacheStatus }}</span>
+          <button
+            type="button"
+            class="btn cache-clear"
+            id="clearPageCacheBtn"
+            :disabled="!canClearCache"
+            @click="onClearPageCache"
+          >{{ cacheBusy ? '清理中…' : '清理缓存' }}</button>
+        </div>
+        <p class="hint">前端页面会在打开后缓存到本地，之后打开新标签页更快；清理页面缓存不会影响书签和同步数据。</p>
+      </div>
     </div>
   </dialog>
 </template>

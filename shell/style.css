@@ -6,6 +6,7 @@
   --glow-2: rgba(0, 0, 0, 0.025);
   --glass: rgba(255, 255, 255, 0.78);
   --stroke: rgba(0, 0, 0, 0.1);
+  --stroke-strong: rgba(0, 0, 0, 0.22);
   --field: rgba(0, 0, 0, 0.03);
   --tile-hover: rgba(0, 0, 0, 0.06);
   --text: #0a0a0a;
@@ -28,6 +29,7 @@
     --glow-2: rgba(255, 255, 255, 0.03);
     --glass: rgba(26, 26, 26, 0.72);
     --stroke: rgba(255, 255, 255, 0.1);
+    --stroke-strong: rgba(255, 255, 255, 0.22);
     --field: rgba(255, 255, 255, 0.06);
     --tile-hover: rgba(255, 255, 255, 0.07);
     --text: #f5f5f5;
@@ -43,6 +45,8 @@
 }
 
 * { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
 
 html, body { height: 100%; }
 
@@ -275,9 +279,10 @@ button:disabled { cursor: not-allowed; }
   color: var(--text-3);
 }
 
-/* 工具栏弹窗：紧凑一些 */
-body.is-popup .shell-page { justify-content: flex-start; padding: 18px 16px; gap: 12px; }
-body.is-popup .shell-card { padding: 24px 22px 20px; border-radius: 20px; width: min(360px, 100%); }
+/* 工具栏弹窗：比旧版 360px 更宽，顶部品牌 + 右上角设置图标 */
+body.is-popup { width: 440px; }
+body.is-popup .shell-page { justify-content: flex-start; padding: 14px 12px 12px; gap: 10px; }
+body.is-popup .popup-card { padding: 16px 22px 22px; border-radius: 22px; width: 100%; }
 body.is-popup .shell-title { margin-top: 14px; font-size: 20px; }
 body.is-popup .shell-lead { margin-top: 6px; font-size: 13px; }
 body.is-popup .shell-form { margin-top: 16px; }
@@ -286,6 +291,153 @@ body.is-popup .shell-field input { height: 42px; }
 body.is-popup .shell-submit { height: 42px; margin-top: 16px; }
 body.is-popup .shell-hint { margin-top: 14px; padding-top: 12px; font-size: 12px; }
 body.is-popup .shell-foot { display: none; }
+
+.popup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
+
+.popup-gear {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--stroke);
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--text-2);
+  transition: color 180ms ease, border-color 180ms ease, background 180ms ease;
+}
+
+@media (hover: hover) {
+  .popup-gear:hover { color: var(--text); border-color: var(--text-3); background: var(--tile-hover); }
+}
+
+.popup-gear[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.popup-panel { margin-top: 16px; }
+
+.popup-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  background: var(--field);
+}
+
+.popup-status-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.popup-status-body { min-width: 0; }
+
+.popup-status-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.popup-status-url {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-3);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.popup-section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--stroke);
+}
+
+.popup-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.popup-section-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.popup-tag {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.popup-tag.is-off {
+  background: rgba(229, 72, 77, 0.12);
+  color: var(--danger);
+}
+
+.popup-desc {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.popup-cache-actions {
+  display: flex;
+  margin-top: 14px;
+}
+
+.shell-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 180ms ease, border-color 180ms ease, opacity 180ms ease;
+}
+
+@media (hover: hover) {
+  .shell-btn:not(:disabled):hover { background: var(--tile-hover); border-color: var(--stroke-strong); }
+}
+
+.shell-btn:disabled { opacity: 0.45; }
+
+.popup-notice {
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
 
 @media (max-width: 520px) {
   .shell-card { padding: 30px 24px 26px; border-radius: 22px; }

@@ -227,7 +227,7 @@ const releaseReadme = `# WayMarkTag 交付目录（v${version}）
   - \`chrome/\`、\`firefox/\`：已解压的扩展目录，可在浏览器开发者模式直接加载
   - \`waymarktag-chrome-${version}.zip\` / \`.crx\`、\`waymarktag-firefox-${version}.xpi\`：扩展安装包
   - \`waymarktag.pem\`：Chrome 打包私钥，保留可保持扩展 ID 不变
-- \`frontend/\`：静态前端页面，部署到 Nginx / Caddy 等静态服务器；前端请求同源 \`/api/waymarktag/data\`，由反向代理原样转发到后端 \`127.0.0.1:8923\`（Caddy 用 \`handle /api/* { reverse_proxy 127.0.0.1:8923 }\`）
+- \`frontend/\`：静态前端页面（含页面缓存脚本 \`sw.js\`，HTTPS / localhost 下自动启用），部署到 Nginx / Caddy 等静态服务器；前端请求同源 \`/api/waymarktag/data\`，由反向代理原样转发到后端 \`127.0.0.1:8923\`（Caddy 用 \`handle /api/* { reverse_proxy 127.0.0.1:8923 }\`）
 - \`backend/\`：自托管同步后端，仅包含可执行 jar（JDK 21）
   - 启动：\`java -jar ${jarName} --spring.profiles.active=prod\`
   - 建表脚本见仓库 \`server/db/schema.sql\`，Token / 导入脚本见仓库 \`scripts/\`

@@ -59,8 +59,8 @@ const MIME = {
   '.svg': 'image/svg+xml'
 }
 
-function send(res, status, type, body, withCsp) {
-  const headers = { 'Content-Type': type, 'Cache-Control': 'no-store' }
+function send(res, status, type, body, withCsp, cacheControl) {
+  const headers = { 'Content-Type': type, 'Cache-Control': cacheControl || 'no-store' }
   if (withCsp) headers['Content-Security-Policy'] = CSP
   res.writeHead(status, headers)
   res.end(body)
@@ -113,7 +113,9 @@ http.createServer((req, res) => {
   }
   const ext = path.extname(file).toLowerCase()
   const isAppPage = pathname === '/index.html'
-  return send(res, 200, MIME[ext] || 'application/octet-stream', fs.readFileSync(file), isAppPage)
+  // Service Worker 脚本不能用 no-store，否则浏览器可能拒绝注册；no-cache 每次都会校验更新
+  const cacheControl = pathname === '/sw.js' ? 'no-cache' : 'no-store'
+  return send(res, 200, MIME[ext] || 'application/octet-stream', fs.readFileSync(file), isAppPage, cacheControl)
 }).listen(port, '127.0.0.1', () => {
   console.log('serving', dist, 'on http://127.0.0.1:' + port)
   console.log('  /            扩展页面（带 MV3 同款 CSP）')

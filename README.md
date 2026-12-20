@@ -4,7 +4,8 @@
 
 - 技术栈：**Vue 3（SFC）+ Vite + 原生 CSS**，无 UI 框架、无路由、无状态库
 - 交付物：`npm run package` 在 `output/release/` 下统一产出 `extension/`（扩展壳）、`frontend/`（静态前端页面）、`backend/`（自托管同步后端 jar）
-- **改前端不用重发火狐**：前端页面部署在你的静态服务器（Nginx / Caddy）上，改完重新上传 `frontend/` 即可；扩展壳里只有连接页和跳转逻辑（约 6KB），几乎不再需要更新
+- **改前端不用重发火狐**：前端页面部署在你的静态服务器（Nginx / Caddy）上，改完重新上传 `frontend/` 即可；扩展壳里只有连接页、工具栏弹窗和跳转逻辑（约 11KB），几乎不再需要更新
+- **页面缓存**：前端产物带 `sw.js`（Service Worker），在 HTTPS / localhost 下自动注册，把 `index.html`、脚本和样式缓存在 Cache Storage；之后打开新标签页先命中本地缓存，同时在后台更新，网络慢时也能快速显示。扩展工具栏弹窗和前端「设置」里都有「清理缓存」按钮
 - 数据：前后端同机部署，前端固定请求同源相对路径 `/api/waymarktag/data`（由 Nginx / Caddy 反向代理到后端 `127.0.0.1:8923`）；前端加密用纯 JS 实现（`@noble/hashes` + `@noble/ciphers`），HTTP / HTTPS 页面都能加解密，不依赖 `crypto.subtle`
 - 没有本地模式：前端始终以自托管远端为数据源，`localStorage` / `chrome.storage.local` 只作缓存
 
@@ -22,23 +23,25 @@ WayMarkTag/
 ├─ vite.config.js              按 --mode chrome|firefox|web 输出：chrome/firefox 构建扩展壳，web 构建前端页面
 ├─ shell/                      扩展壳（原生 JS，不含 Vue）
 │  ├─ index.html               新标签页：未配置时显示整页连接表单，已配置时跳转到远端前端
-│  ├─ setup.html               工具栏图标弹窗：修改前端页面地址 / Token
-│  ├─ main.js                  连接表单、配置存储、跳转逻辑
+│  ├─ setup.html               工具栏图标弹窗：主视图（连接状态 + 页面缓存清理），右上角齿轮打开连接设置
+│  ├─ main.js                  连接表单、配置存储、跳转逻辑、弹窗与清理缓存指令
 │  └─ style.css                连接页 / 弹窗样式
 ├─ manifests/
 │  ├─ manifest.chrome.json     Chrome 版 manifest
 │  └─ manifest.firefox.json    Firefox 版（多了 browser_specific_settings.gecko 和主页覆盖）
 ├─ public/
 │  ├─ theme-boot.js            首屏主题预热（必须同步、独立文件，MV3 禁内联脚本）
+│  ├─ sw.js                    前端页面缓存 Service Worker（只打进 web 产物，构建时写入缓存版本戳）
 │  └─ icons/                   16/32/48/128 图标
 ├─ src/                        前端页面源码（web 构建）
-│  ├─ main.js                  先读 Token 配置，再挂载 Vue
+│  ├─ main.js                  先读 Token 配置，再挂载 Vue；处理 #wm_clear_cache 清理指令并注册页面缓存
 │  ├─ App.vue                  页面切换：/token → TokenGenPage，未连接 → ConnectPage，否则主界面
 │  ├─ styles/app.css           从原型抽取的样式 + 一屏布局/两行视窗调整
 │  ├─ core/
 │  │  ├─ schema.js             数据结构 + sanitize / 导入清洗（与原型一致）
 │  │  ├─ store.js              响应式状态、持久化、分页/节点/移动等动作
 │  │  ├─ remote.js             自托管远端同步（拉取 / 自动推送 / Token；纯 JS 加密）
+│  │  ├─ cache.js              页面缓存注册、状态统计、清理（Cache Storage）
 │  │  ├─ ui.js                 弹窗、菜单、Toast 的 UI 状态
 │  │  ├─ menus.js              右键菜单 / 移动复制对话框 / 打开节点
 │  │  ├─ browser.js            browser.* / chrome.* 适配 + 打开链接
@@ -101,12 +104,12 @@ npm run package         # 构建扩展 + 前端 + 后端 jar，并组装 output/
 
 | 目录 / 文件 | 说明 |
 | --- | --- |
-| `extension/chrome/`、`extension/firefox/` | 扩展壳目录（约 6KB JS + 连接页），可在浏览器开发者模式直接加载 |
+| `extension/chrome/`、`extension/firefox/` | 扩展壳目录（约 11KB JS + 连接页 / 弹窗），可在浏览器开发者模式直接加载 |
 | `extension/waymarktag-chrome-<版本>.zip` | Chrome 产物压缩包 |
 | `extension/waymarktag-chrome-<版本>.crx` | Chrome 打包格式，由本机 Chrome 的 `--pack-extension` 生成 |
 | `extension/waymarktag-firefox-<版本>.xpi` | Firefox 扩展包（XPI 就是 ZIP） |
 | `extension/waymarktag.pem` | Chrome 打包私钥，主副本在仓库 `.keys/waymarktag.pem`，打包时自动复制，**不要删**，否则扩展 ID 会变 |
-| `frontend/` | 静态前端页面（`index.html` + `assets/`），部署到 Nginx / Caddy 等静态服务器即可访问；改前端只需重新上传这个目录 |
+| `frontend/` | 静态前端页面（`index.html` + `assets/` + 页面缓存 `sw.js`），部署到 Nginx / Caddy 等静态服务器即可访问；改前端只需重新上传这个目录 |
 | `backend/waymarktag-sync-server-1.0.0.jar` | 自托管同步后端可执行 jar（JDK 21），交付目录只放这一个文件；建表脚本见 `server/db/schema.sql`，Token / 导入脚本见 `scripts/` |
 
 每次 `npm run package` 会清理并重建 `output/release/`（会保留扩展打包私钥）。
@@ -277,6 +280,7 @@ server {
   ```
 - **以后改前端**：重新 `npm run package`，只把新的 `output/release/frontend/` 覆盖上传到静态目录即可，不需要重新发火狐，也不需要重启后端。
 - 前端加解密已改为纯 JS（`@noble/hashes` + `@noble/ciphers`），HTTP / HTTPS 页面下都能正常同步，不依赖 HTTPS。
+- 页面缓存（`sw.js`）只在 HTTPS / localhost 下启用，所以建议用域名 + HTTPS 部署前端；`sw.js` 不要设置长缓存（用默认的协商缓存即可），否则前端更新后 SW 检查不到新版本。
 - 直接在浏览器打开前端页面时，若还没 Token 会显示整页连接页，只需填 Token（接口固定同源 `/api`）。
 
 ### 5. 安装扩展并使用
@@ -288,7 +292,12 @@ server {
   - **用户 Token**：填上一步设置的 Token
   - 点「保存并进入」后扩展把配置存在本机，并跳转到该前端页面；Token 通过 URL `#wm_token=...` 交给前端，前端保存后立刻清掉地址栏 hash
 - 之后每次新开标签页都会直接打开你部署的前端页面；前端更新不需要更新扩展。
-- 要改前端页面地址或 Token：点击浏览器工具栏的 **WayMarkTag 图标**（`setup.html` 弹窗），改完保存即可；前端页面若 Token 失效（401）也会显示整页连接页提示。
+- **页面缓存**：前端首次打开后会注册 `sw.js`（Service Worker，仅 HTTPS 或 localhost 生效），把 `index.html`、`index.js`、`index.css`、`theme-boot.js` 缓存在浏览器本地；之后新标签页先命中缓存立即渲染，同时在后台拉新版本更新缓存（`/api/*` 同步接口不缓存）。前端重新部署后构建戳变化，新的 SW 会自动清掉旧缓存。
+- 点击浏览器工具栏的 **WayMarkTag 图标**（`setup.html` 弹窗）：
+  - 主视图显示当前连接的前端地址、页面缓存是否启用，以及 **清理缓存** 按钮（通过后台标签页打开 `{前端地址}#wm_clear_cache=...`，让前端清理完 Cache Storage 后自动关闭；不会影响书签和同步数据）
+  - 右上角 **齿轮图标** 打开连接设置，修改前端页面地址或 Token 后保存即可；也可以在那里清除配置
+- 前端页面里也可以清理缓存：主界面右上角「设置」→「页面缓存」会显示已缓存的文件数与大小，并可点「清理缓存」。
+- 前端页面若 Token 失效（401）也会显示整页连接页提示。
 
 ## 加载到浏览器
 
@@ -316,6 +325,7 @@ server {
 ## 数据
 
 - 前端数据缓存：浏览器 `localStorage` 的 `waymarktag-start.v1`（普通网页）；若在扩展环境里打开则用 `chrome.storage.local`
+- 页面缓存：前端同源 Service Worker（`sw.js`）把页面静态资源存进 Cache Storage（缓存名前缀 `waymarktag-page-`，名字带构建戳）；清理页面缓存只删这些静态资源，不动 `localStorage` 里的书签和 Token，也不动远端同步数据
 - 主题预热：`theme-boot.js` 在首屏渲染前同步读取 `localStorage` 里的主题，避免闪白
 - 没有本地模式：前端始终以自托管远端为数据源；本地存储只保存 Token 配置和最近一次同步的缓存
 - 导出 / 导入备份已移除，设置中不再有自托管配置项
@@ -335,7 +345,8 @@ Token 由服务端 `scripts/make-token.mjs` 生成；可以用 `--token 你的�
 - 先 `GET` 同源 `/api/waymarktag/data`（由 Nginx / Caddy 转发到后端 `127.0.0.1:8923`）：有数据则直接用远端数据覆盖本地；远端为空（404）则把当前数据上传
 - 之后本地每次保存（增删改网站/文件夹/分页、换主题、换引擎等）都会自动 `PUT` 到远端；前端启动时也会拉取一次远端数据
 - Token 配置存在前端 `localStorage` 的 `waymarktag-remote.v1`；Token 失效（401/403）时切到整页连接页，同步失败时顶栏出现重连按钮
-- 扩展壳只保存「前端页面地址 + Token」在 `chrome.storage.local` 的 `waymarktag-shell.v1`，不申请任何 host 权限（只保留 `storage`），也没有后台脚本
+- 扩展壳只保存「前端页面地址 + Token」在 `chrome.storage.local` 的 `waymarktag-shell.v1`，不申请任何 host 权限（只保留 `storage`），也没有后台脚本；页面缓存由前端同源 Service Worker 实现，扩展弹窗只通过后台标签页下清理指令
+- 页面缓存要求前端页面是安全上下文（HTTPS 或 `localhost` / `127.0.0.1`）；用 `http://IP` 打开时浏览器不允许注册 Service Worker，弹窗里会标记「需 HTTPS」并禁用清理按钮，页面仍可正常使用
 
 远端服务需要实现的接口（签名与加密协议 v1）：
 

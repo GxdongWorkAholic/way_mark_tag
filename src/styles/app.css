@@ -1651,6 +1651,49 @@ dialog.settings[open] {
 
 .pm-btn.pm-del { color: var(--danger); }
 
+/* page cache */
+
+.cache-box {
+  padding: 12px 14px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: var(--field);
+}
+
+.cache-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cache-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.cache-clear {
+  flex: none;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.cache-box .hint { margin-top: 8px; }
+
+.cache-clear-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--text-3);
+  font-size: 14px;
+  text-align: center;
+}
+
 /* toast */
 
 .toast {
