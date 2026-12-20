@@ -28,12 +28,18 @@ import { gcm } from '@noble/ciphers/aes.js'
 import { randomBytes } from '@noble/ciphers/utils.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { sanitize } from './schema'
+import { STORE_KEY, sanitize } from './schema'
 import { replaceAll, setSaveHook, snapshot } from './store'
 import { toast } from './ui'
 
 export const REMOTE_KEY = 'waymarktag-remote.v1'
 export const REMOTE_PATH = '/api/waymarktag/data'
+
+// 本地有尚未成功推送到远端的修改时置位（跨标签页共享，因为 localStorage 同源共享）
+const PENDING_KEY = 'waymarktag-pending.v1'
+const SYNC_CHANNEL = 'waymarktag-sync.v1'
+// 切回标签页 / 窗口获得焦点时拉取远端的最小间隔，避免 focus + visibilitychange 连续触发
+const PULL_MIN_INTERVAL = 1500
 
 export const remote = reactive({
   enabled: false,
@@ -226,7 +232,7 @@ export async function fetchRemote(token) {
   return { found: true, data }
 }
 
-export async function putRemote(token, payload) {
+export async function putRemote(token, payload, options) {
   if (!payload || !Array.isArray(payload.pages)) throw new Error('要同步的数据格式不正确')
 
   let keys
@@ -261,7 +267,9 @@ export async function putRemote(token, payload) {
       method: 'PUT',
       headers,
       body: bodyBytes,
-      cache: 'no-store'
+      cache: 'no-store',
+      // 页面关闭前的最后一次推送用 keepalive，标签页关了请求也能发完
+      keepalive: Boolean(options && options.keepalive)
     })
   } catch (e) {
     throw new Error('无法连接到同步服务')
@@ -342,15 +350,41 @@ export function clearRemoteConfig() {
   remote.status = 'idle'
   remote.error = ''
   remote.lastSyncAt = 0
+  markPending(false)
   persistConfig()
+}
+
+/* ---------- 跨标签页 / 未推送标记 ---------- */
+
+let saveSeq = 0
+let channel = null
+
+function markPending(on) {
+  try {
+    if (on) localStorage.setItem(PENDING_KEY, String(saveSeq || 1))
+    else localStorage.removeItem(PENDING_KEY)
+  } catch (e) { /* 忽略 */ }
+}
+
+/** localStorage 里是否有尚未成功推送的本地修改（同源的所有标签页共享这个标记） */
+function hasPendingFlag() {
+  try { return localStorage.getItem(PENDING_KEY) != null } catch (e) { return false }
+}
+
+function broadcastState(payload) {
+  if (!channel) return
+  try { channel.postMessage({ type: 'state', payload }) } catch (e) { /* 忽略 */ }
 }
 
 /* ---------- 拉取并替换本地 ---------- */
 
 let applyingRemote = false
 
-/** 把远端数据应用到本地（不会再把这次替换推回远端） */
-export function applyPulledRemote(data) {
+/**
+ * 把远端 / 其它标签页的数据应用到本地（不会再把这次替换推回远端）。
+ * 默认会把结果再广播给同浏览器的其它标签页；收到别的标签页广播时传 { broadcast: false } 避免来回转发。
+ */
+export function applyPulledRemote(data, options) {
   window.clearTimeout(pushTimer)
   pushTimer = 0
   pushQueued = false
@@ -360,6 +394,8 @@ export function applyPulledRemote(data) {
   } finally {
     applyingRemote = false
   }
+  markPending(false)
+  if (!options || options.broadcast !== false) broadcastState(snapshot())
 }
 
 /* ---------- 本地修改自动推送 ---------- */
@@ -368,9 +404,13 @@ let pushTimer = 0
 let pushInFlight = false
 let pushQueued = false
 
-function onLocalSaved() {
+function onLocalSaved(payload) {
   if (applyingRemote) return
   if (!remote.enabled) return
+  saveSeq += 1
+  markPending(true)
+  // 同浏览器其它标签页立刻拿到最新数据
+  broadcastState(payload)
   schedulePush(350)
 }
 
@@ -383,7 +423,7 @@ function schedulePush(delay) {
   }, delay)
 }
 
-async function runPush(silent) {
+async function runPush(silent, keepalive) {
   if (!remote.enabled) return
   if (pushInFlight) {
     pushQueued = true
@@ -392,11 +432,14 @@ async function runPush(silent) {
   pushInFlight = true
   remote.syncing = true
   const hadError = remote.status === 'error'
+  const seq = saveSeq
   try {
-    await putRemote(remote.token, snapshot())
+    await putRemote(remote.token, snapshot(), { keepalive: Boolean(keepalive) })
     remote.status = 'ok'
     remote.error = ''
     remote.lastSyncAt = Date.now()
+    // 推送期间又有新的本地保存时，保留未推送标记，交给后面那次推送清理
+    if (seq === saveSeq) markPending(false)
   } catch (e) {
     remote.status = 'error'
     remote.error = (e && e.message) || '同步失败'
@@ -411,24 +454,79 @@ async function runPush(silent) {
   }
 }
 
-/** 立即把当前本地数据推送到远端（供入口连接页首次上传使用） */
-export async function pushNow() {
+/** 本地是否有尚未推送完成的修改（防抖计时中、请求在途、排队中或上次推送失败） */
+function hasUnsyncedLocal() {
+  return pushTimer !== 0 || pushInFlight || pushQueued || hasPendingFlag()
+}
+
+/** 立即把本地挂起的修改推上去并等待完成 */
+async function flushPendingPush() {
+  if (pushTimer) {
+    window.clearTimeout(pushTimer)
+    pushTimer = 0
+  }
+  await runPush(true)
+  // runPush 遇到在途请求时只做排队，这里等排队的那次也跑完
+  let guard = 0
+  while ((pushInFlight || pushQueued) && guard < 100) {
+    await new Promise((resolve) => window.setTimeout(resolve, 50))
+    guard += 1
+  }
+}
+
+/** 页面即将关闭 / 切走时，把还在防抖等待中的修改立刻用 keepalive 发出去 */
+function flushOnPageHide() {
+  if (!remote.enabled) return
+  if (!pushTimer && !pushQueued) return
   window.clearTimeout(pushTimer)
   pushTimer = 0
-  await runPush(false)
+  runPush(true, true)
 }
 
-/* ---------- 启动 ---------- */
+/* ---------- 其它标签页 / 设备修改后的同步 ---------- */
 
-/** 注册保存钩子，应在挂载前调用 */
-export function initRemote() {
-  setSaveHook(onLocalSaved)
+/** 收到另一处修改后的数据：本地没有未推送修改时才应用，否则保留本地并等本地推送覆盖它 */
+function applyIncoming(data) {
+  if (!remote.enabled || !data) return
+  if (hasUnsyncedLocal()) return
+  if (JSON.stringify(snapshot()) === JSON.stringify(data)) return
+  applyPulledRemote(data, { broadcast: false })
 }
 
-/** 启动后从远端拉取一次；远端为空则上传当前数据。返回 { ok, status?, error? } */
-export async function syncOnStartup() {
+function onStorageEvent(event) {
+  if (!event || event.key !== STORE_KEY || !event.newValue) return
+  let parsed = null
+  try { parsed = JSON.parse(event.newValue) } catch (e) { return }
+  const data = sanitize(parsed)
+  if (data) applyIncoming(data)
+}
+
+let pulling = false
+let lastPullAt = 0
+
+/**
+ * 从远端拉取最新数据并应用（远端为空则上传当前数据）。
+ * 启动时、以及标签页重新可见 / 窗口获得焦点时调用。
+ * force=true 跳过“仅在可见时 / 最小间隔”限制（启动用）。
+ */
+export async function pullRemoteNow(force) {
   if (!remote.enabled || !remote.token) return { ok: false, unconfigured: true }
+  if (!force) {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return { ok: false, skipped: true }
+    }
+    if (Date.now() - lastPullAt < PULL_MIN_INTERVAL) return { ok: false, skipped: true }
+  }
+  if (pulling) return { ok: false, skipped: true }
+  pulling = true
+  lastPullAt = Date.now()
   try {
+    if (hasUnsyncedLocal()) {
+      // 本地还有没推上去的修改：先推本地，推失败就不用远端旧数据覆盖本地
+      await flushPendingPush()
+      if (remote.status === 'error') return { ok: false, error: remote.error }
+      return { ok: true }
+    }
     const { found, data } = await fetchRemote(remote.token)
     if (found) {
       if (JSON.stringify(snapshot()) !== JSON.stringify(data)) applyPulledRemote(data)
@@ -441,8 +539,56 @@ export async function syncOnStartup() {
     remote.status = 'error'
     remote.error = (e && e.message) || '同步失败'
     return { ok: false, status: e && e.status, error: remote.error }
+  } finally {
+    pulling = false
   }
   await runPush(true)
   if (remote.status === 'error') return { ok: false, error: remote.error }
   return { ok: true }
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') pullRemoteNow(false)
+}
+
+function onWindowFocus() {
+  pullRemoteNow(false)
+}
+
+/** 立即把当前本地数据推送到远端（供入口连接页首次上传使用） */
+export async function pushNow() {
+  window.clearTimeout(pushTimer)
+  pushTimer = 0
+  await runPush(false)
+}
+
+/* ---------- 启动 ---------- */
+
+/** 注册保存钩子与跨标签页 / 切回前台时的同步监听，应在挂载前调用 */
+export function initRemote() {
+  setSaveHook(onLocalSaved)
+  if (typeof window === 'undefined') return
+  window.addEventListener('storage', onStorageEvent)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('pagehide', flushOnPageHide)
+  if (!channel && typeof BroadcastChannel !== 'undefined') {
+    try {
+      channel = new BroadcastChannel(SYNC_CHANNEL)
+      channel.onmessage = (event) => {
+        const msg = event && event.data
+        if (!msg || msg.type !== 'state' || !msg.payload) return
+        const data = sanitize(msg.payload)
+        if (data) applyIncoming(data)
+      }
+    } catch (e) {
+      channel = null
+    }
+  }
+}
+
+/** 启动后从远端拉取一次；远端为空则上传当前数据。返回 { ok, status?, error? } */
+export async function syncOnStartup() {
+  if (!remote.enabled || !remote.token) return { ok: false, unconfigured: true }
+  return pullRemoteNow(true)
 }

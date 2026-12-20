@@ -352,8 +352,8 @@ export function performTransfer(nodeId, target, mode) {
 
 export function replaceAll(incoming) {
   replaceState(incoming)
-  nav.pageId = state.pages[0].id
-  nav.path = []
+  // 远端 / 其它标签页的更新落到本地时保留当前所在分页和文件夹（不存在了再回退）
+  ensureNav()
   applyTheme()
   saveState()
 }
