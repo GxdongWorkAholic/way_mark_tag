@@ -7,7 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
- * 结构化数据访问（wmt_user 的主题/引擎 + wmt_page / wmt_node / wmt_link）。
+ * 结构化数据访问（wmt_user 的主题/引擎 + wmt_page / wmt_node / wmt_link + wmt_note 便签）。
  * 这些表就是同步接口的唯一数据源，json-to-sql 导入的数据扩展可直接拉取。
  */
 @Repository
@@ -81,8 +81,23 @@ public class UserDataRepository {
                 userId);
     }
 
+    public List<NoteRow> loadNotes(long userId) {
+        return jdbc.query("""
+                SELECT note_key, title, content, (EXTRACT(EPOCH FROM updated_at) * 1000)::BIGINT AS updated_ms
+                  FROM wmt_note
+                 WHERE user_id = ?
+                 ORDER BY sort_order, id
+                """,
+                (rs, rowNum) -> new NoteRow(
+                        rs.getString("note_key"),
+                        rs.getString("title"),
+                        rs.getString("content"),
+                        rs.getLong("updated_ms")),
+                userId);
+    }
+
     /**
-     * 用一份完整的数据替换该用户的分页、节点、链接，并更新主题 / 引擎 / 数据版本。
+     * 用一份完整的数据替换该用户的分页、节点、链接、便签，并更新主题 / 引擎 / 数据版本。
      * 调用方需保证在事务中执行。
      */
     public void replaceUserData(long userId, DataPayload payload) {
@@ -90,6 +105,7 @@ public class UserDataRepository {
         // 避免两边都删完再插入相同 page_key / node_key 触发唯一约束冲突
         jdbc.queryForObject("SELECT id FROM wmt_user WHERE id = ? FOR UPDATE", Long.class, userId);
         jdbc.update("DELETE FROM wmt_page WHERE user_id = ?", userId);
+        jdbc.update("DELETE FROM wmt_note WHERE user_id = ?", userId);
 
         List<DataPayload.Page> pages = payload.pages();
         for (int pageIndex = 0; pageIndex < pages.size(); pageIndex += 1) {
@@ -107,6 +123,17 @@ public class UserDataRepository {
                    SET theme = ?, engine = ?, data_version = ?, updated_at = now()
                  WHERE id = ?
                 """, payload.theme(), payload.engine(), payload.version(), userId);
+
+        List<DataPayload.Note> notes = payload.notes();
+        if (notes != null) {
+            for (int noteIndex = 0; noteIndex < notes.size(); noteIndex += 1) {
+                DataPayload.Note note = notes.get(noteIndex);
+                jdbc.update("""
+                        INSERT INTO wmt_note (user_id, note_key, title, content, sort_order, updated_at)
+                        VALUES (?, ?, ?, ?, ?, to_timestamp(?::double precision / 1000.0))
+                        """, userId, note.id(), note.title(), note.content(), noteIndex, note.updatedAt());
+            }
+        }
     }
 
     private void insertItems(long userId, long pageId, Long parentId,
@@ -155,5 +182,8 @@ public class UserDataRepository {
     }
 
     public record LinkRow(long nodeId, String label, String url) {
+    }
+
+    public record NoteRow(String noteKey, String title, String content, long updatedAt) {
     }
 }

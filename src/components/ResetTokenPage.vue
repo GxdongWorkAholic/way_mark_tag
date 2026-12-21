@@ -3,11 +3,18 @@ import { computed, ref } from 'vue'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 
+import { remote } from '../core/remote'
+import { ROUTES, navigateRoute } from '../core/routes'
 import { toast } from '../core/ui'
 
 const MAC_LABEL = 'waymarktag:mac:v1'
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const TOKEN_LENGTH = 32
+const ROLES = [
+  { id: 'user', name: 'user（普通用户）' },
+  { id: 'dev', name: 'dev（开发者）' },
+  { id: 'admin', name: 'admin（管理员）' }
+]
 
 const encoder = new TextEncoder()
 
@@ -31,8 +38,9 @@ function randomToken(length = TOKEN_LENGTH) {
   return out
 }
 
-const userId = ref('waymarktag')
+const userId = ref(remote.username || 'waymarktag')
 const token = ref(randomToken())
+const role = ref('user')
 
 const username = computed(() => userId.value.trim())
 const usernameError = computed(() => (username.value ? '' : '请输入用户 ID（wmt_user.username）'))
@@ -43,13 +51,18 @@ const sql = computed(() => {
   const tokenHash = bytesToHex(sha256(tokenBytes))
   const macKey = bytesToHex(hmac(sha256, tokenBytes, encoder.encode(MAC_LABEL)))
   const sqlUsername = username.value.replace(/'/g, "''")
-  return `INSERT INTO wmt_user (username, token_hash, mac_key) VALUES ('${sqlUsername}', '${tokenHash}', '${macKey}')
-ON CONFLICT (username) DO UPDATE SET token_hash = EXCLUDED.token_hash, mac_key = EXCLUDED.mac_key;`
+  const sqlRole = ROLES.some((item) => item.id === role.value) ? role.value : 'user'
+  return `INSERT INTO wmt_user (username, token_hash, mac_key, role) VALUES ('${sqlUsername}', '${tokenHash}', '${macKey}', '${sqlRole}')
+ON CONFLICT (username) DO UPDATE SET token_hash = EXCLUDED.token_hash, mac_key = EXCLUDED.mac_key, role = EXCLUDED.role;`
 })
 
 function regenerate() {
   token.value = randomToken()
   toast('已生成新 Token')
+}
+
+function goHome() {
+  navigateRoute(ROUTES.home)
 }
 
 function legacyCopy(text) {
@@ -97,8 +110,8 @@ async function copy(text, okMessage) {
         <span class="brand-dot" aria-hidden="true"></span>
         WayMarkTag
       </div>
-      <h1 class="connect-title">生成 Token 与 SQL</h1>
-      <p class="connect-lead">输入用户 ID，生成一串 32 位大小写字母 + 数字的随机 Token，并给出写入数据库的 SQL。SQL 里只有摘要，不含 Token 明文。</p>
+      <h1 class="connect-title">重置 Token 与 SQL</h1>
+      <p class="connect-lead">输入用户 ID，生成一串 32 位大小写字母 + 数字的新 Token，并给出写入数据库的 SQL。执行后旧 Token 立即失效；SQL 里只有摘要，不含 Token 明文。</p>
 
       <div class="token-body">
         <div class="field">
@@ -114,6 +127,13 @@ async function copy(text, okMessage) {
             >
             <button type="button" class="btn btn-primary token-btn" @click="regenerate">重新生成 Token</button>
           </div>
+        </div>
+
+        <div class="field">
+          <label for="tokenRole">用户角色（wmt_user.role）</label>
+          <select id="tokenRole" v-model="role" class="token-role">
+            <option v-for="item in ROLES" :key="item.id" :value="item.id">{{ item.name }}</option>
+          </select>
         </div>
 
         <div class="field">
@@ -136,8 +156,14 @@ async function copy(text, okMessage) {
       </div>
 
       <p class="connect-hint">
-        数据库 <code>wmt_user</code> 只保存 <code>token_hash = SHA-256(token)</code> 和 <code>mac_key = HMAC-SHA256(token, "waymarktag:mac:v1")</code>，不保存 Token 明文；同名用户已存在时 SQL 会更新它的 Token（旧 Token 立即失效）。由于数据库里只有摘要，无法从数据库反推 Token，请先复制保存好上面生成的 Token。
+        数据库 <code>wmt_user</code> 只保存 <code>token_hash = SHA-256(token)</code> 和 <code>mac_key = HMAC-SHA256(token, "waymarktag:mac:v1")</code>，不保存 Token 明文；同名用户已存在时 SQL 会更新它的 Token（旧 Token 立即失效）并同时把角色设为上面所选的角色。由于数据库里只有摘要，无法从数据库反推 Token，请先复制保存好上面生成的 Token。
       </p>
+      <p class="connect-hint connect-hint-compact">
+        角色为 <code>dev</code> 或 <code>admin</code> 时，工具栏会显示「重置 Token」按钮；具体展示哪些按钮由 <code>wmt_toolbar_permission</code> 控制。
+      </p>
+      <div class="connect-back-row">
+        <button type="button" class="connect-back" @click="goHome">返回首页</button>
+      </div>
     </div>
     <p class="connect-foot">WayMarkTag · 自托管加密同步</p>
   </div>
@@ -156,7 +182,8 @@ async function copy(text, okMessage) {
 
 .token-row input { flex: 1 1 auto; min-width: 0; }
 
-.token-card .field input {
+.token-card .field input,
+.token-card .field select {
   height: 48px;
   padding: 0 14px;
   border-radius: 12px;
@@ -166,7 +193,16 @@ async function copy(text, okMessage) {
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
 
-.token-card .field input:focus {
+.token-card .field select {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--stroke);
+  color: var(--text);
+  outline: none;
+}
+
+.token-card .field input:focus,
+.token-card .field select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }

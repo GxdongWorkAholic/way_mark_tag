@@ -212,9 +212,15 @@ if (fs.existsSync(CHROME)) {
   console.warn('跳过 .crx：没找到 Chrome（' + CHROME + '）')
 }
 
-/* 4) 前端：可直接放到任意静态服务器 / 反向代理的目录 */
+/* 4) 前端：可直接放到任意静态服务器 / 反向代理的目录，并额外打一个 zip 方便 deploy-frontend.sh 上传 */
 fs.cpSync(distWeb, frontendDir, { recursive: true })
 console.log('web   ' + path.relative(root, frontendDir))
+const now = new Date()
+const pad2 = (n) => String(n).padStart(2, '0')
+const frontendZipName = `frontend_${String(now.getFullYear()).slice(-2)}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}01.zip`
+const frontendZip = path.join(frontendDir, frontendZipName)
+fs.writeFileSync(frontendZip, zipDirectory(distWeb))
+console.log('zip   ' + path.relative(root, frontendZip))
 
 /* 5) 后端：交付目录只放可执行 jar（建表 / Token 脚本留在仓库 server/ 下） */
 fs.copyFileSync(jarPath, path.join(backendDir, jarName))
@@ -228,9 +234,11 @@ const releaseReadme = `# WayMarkTag 交付目录（v${version}）
   - \`waymarktag-chrome-${version}.zip\` / \`.crx\`、\`waymarktag-firefox-${version}.xpi\`：扩展安装包
   - \`waymarktag.pem\`：Chrome 打包私钥，保留可保持扩展 ID 不变
 - \`frontend/\`：静态前端页面（含页面缓存脚本 \`sw.js\`，HTTPS / localhost 下自动启用），部署到 Nginx / Caddy 等静态服务器；前端请求同源 \`/api/waymarktag/data\`，由反向代理原样转发到后端 \`127.0.0.1:8923\`（Caddy 用 \`handle /api/* { reverse_proxy 127.0.0.1:8923 }\`）
+  - \`${frontendZipName}\`：同目录内容打成的 zip，可用 \`scripts/deploy-frontend.sh\` 上传部署
 - \`backend/\`：自托管同步后端，仅包含可执行 jar（JDK 21）
   - 启动：\`java -jar ${jarName} --spring.profiles.active=prod\`
-  - 建表脚本见仓库 \`server/db/schema.sql\`，Token / 导入脚本见仓库 \`scripts/\`
+  - 建表脚本见仓库 \`server/db/schema.sql\`；本次变更（角色 / 工具箱权限 / 便签）见仓库 \`server/db/migration-20261221.sql\`，已有库升级需执行一次
+  - Token / 导入脚本见仓库 \`scripts/\`
 `
 fs.writeFileSync(path.join(release, 'README.md'), releaseReadme)
 console.log('\n交付目录: ' + path.relative(root, release))

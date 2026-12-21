@@ -25,6 +25,7 @@ public class CryptoService {
     public static final String ENC_LABEL = "waymarktag:enc:v1";
     public static final String MAC_LABEL = "waymarktag:mac:v1";
     public static final String DATA_PATH = "/api/waymarktag/data";
+    public static final String PROFILE_PATH = "/api/waymarktag/profile";
     public static final String AAD_TEXT = "waymarktag:sync:v1";
 
     private static final HexFormat HEX = HexFormat.of();
@@ -88,13 +89,13 @@ public class CryptoService {
     }
 
     /** 请求签名串：METHOD \n PATH \n TIMESTAMP \n NONCE \n hex(SHA-256(body)) */
-    public String requestSignString(String method, String timestamp, String nonce, byte[] body) {
-        return method + "\n" + DATA_PATH + "\n" + timestamp + "\n" + nonce + "\n" + sha256Hex(body);
+    public String requestSignString(String method, String path, String timestamp, String nonce, byte[] body) {
+        return method + "\n" + path + "\n" + timestamp + "\n" + nonce + "\n" + sha256Hex(body);
     }
 
     /** 响应签名串：RESP \n PATH \n TIMESTAMP \n IV \n CT */
-    public String responseSignString(String timestamp, String ivBase64, String ctBase64) {
-        return "RESP\n" + DATA_PATH + "\n" + timestamp + "\n" + ivBase64 + "\n" + ctBase64;
+    public String responseSignString(String path, String timestamp, String ivBase64, String ctBase64) {
+        return "RESP\n" + path + "\n" + timestamp + "\n" + ivBase64 + "\n" + ctBase64;
     }
 
     /** 常量时间比较 HMAC 与客户端签名。 */

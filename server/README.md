@@ -44,7 +44,8 @@ server/
    │     ├─ application-prod.yml            prod：连 101.200.220.106 的宿主机映射端口
    │     └─ logback-spring.xml              日志输出、级别与按天压缩归档
    ├─ db/
-   │  └─ schema.sql                        建表脚本（纯 SQL，DBX / DataGrip / psql 均可直接执行）
+   │  ├─ schema.sql                        基础建表脚本（纯 SQL，DBX / DataGrip / psql 均可直接执行）
+   │  └─ migration-20261221.sql            本次变更 SQL（role / 工具箱权限表 / 便签表）
    └─ test/…                               加密算法向量测试 + 同步服务 / 容器装配测试
 ```
 
@@ -58,7 +59,7 @@ encKey    = HMAC-SHA256(key = token, msg = "waymarktag:enc:v1")   服务端按�
 macKey    = HMAC-SHA256(key = token, msg = "waymarktag:mac:v1")   请求 / 响应 HMAC-SHA256 签名
 ```
 
-数据库只保存 `token_hash` 和 `mac_key`，不保存 Token 明文。传输过程中同步数据是 AES-256-GCM 密文；服务端在请求内用 `encKey` 解密后**明文存入结构化表**（`wmt_page / wmt_node / wmt_link`，方便直接查询和运维），返回时再从结构化表组装 JSON 重新加密。即拿到数据库可以读到同步数据，但无法还原 Token。
+数据库只保存 `token_hash` 和 `mac_key`，不保存 Token 明文。传输过程中同步数据是 AES-256-GCM 密文；服务端在请求内用 `encKey` 解密后**明文存入结构化表**（`wmt_page / wmt_node / wmt_link / wmt_note`，方便直接查询和运维），返回时再从结构化表组装 JSON 重新加密。即拿到数据库可以读到同步数据，但无法还原 Token。
 
 ### 请求
 
@@ -96,7 +97,7 @@ GET 的 body 为空字节（`hex(SHA-256(""))`）。服务端先校验签名，�
 { "v": 1, "alg": "AES-256-GCM", "iv": "<base64 12 字节>", "ct": "<base64 密文 + 16 字节认证标签>" }
 ```
 
-  明文为导出 JSON `{ version, theme, engine, pages }`，附加认证数据 `AAD = "waymarktag:sync:v1"`。服务端解密、校验后在事务内整体替换该用户的结构化数据（`wmt_page / wmt_node / wmt_link` 及 `wmt_user` 的 `theme / engine / data_version`），成功返回 `204`。
+  明文为导出 JSON `{ version, theme, engine, pages, notes }`，附加认证数据 `AAD = "waymarktag:sync:v1"`。服务端解密、校验后在事务内整体替换该用户的结构化数据（`wmt_page / wmt_node / wmt_link / wmt_note` 及 `wmt_user` 的 `theme / engine / data_version`），成功返回 `204`。
 - `GET /api/waymarktag/data` 从结构化表组装同样的明文 JSON、重新加密后返回信封并附带响应签名：
 
 ```json
@@ -111,16 +112,18 @@ GET 的 body 为空字节（`hex(SHA-256(""))`）。服务端先校验签名，�
 
 ## 数据库表
 
-`server/db/schema.sql` 是纯 SQL 建表脚本：在 DBX / DataGrip / psql 中连接 `waymarktag` 数据库后整段执行即可，创建 4 张 `wmt_` 前缀的表（全部 `IF NOT EXISTS`，可重复执行）。脚本里不含建库语句（纯 SQL 会话无法切换数据库），新环境需先在 `postgres` 库手动建库。应用启动时**不会**自动建库或建表，需手动执行（见下方部署步骤）。
+`server/db/schema.sql` 是纯 SQL 建表脚本：在 DBX / DataGrip / psql 中连接 `waymarktag` 数据库后整段执行即可，创建 4 张基础表（全部 `IF NOT EXISTS`，可重复执行）；本次变更的 `wmt_user.role`、`wmt_toolbar_permission`、`wmt_note` 在 `server/db/migration-20261221.sql` 里，新环境与已有库都需要再执行一次该文件（可重复执行）。脚本里不含建库语句（纯 SQL 会话无法切换数据库），新环境需先在 `postgres` 库手动建库。应用启动时**不会**自动建库或建表，需手动执行（见下方部署步骤）。
 
 | 表 | 说明 |
 | --- | --- |
-| `wmt_user` | 同步用户：用户名、`token_hash`、`mac_key`，以及 `data_version / theme / engine` |
+| `wmt_user` | 同步用户：用户名、`token_hash`、`mac_key`，以及 `data_version / theme / engine`；`migration-20261221.sql` 增加 `role`（`user` / `dev` / `admin`） |
 | `wmt_page` | 分页（`pages[]`），`page_key` 为导出 JSON 里的 `id` |
 | `wmt_node` | 树节点：`site` 网站或 `folder` 文件夹，`parent_id` 指向父文件夹，`node_key` 为 JSON 里的 `id` |
 | `wmt_link` | 网站节点下的链接（`links[]`） |
+| `wmt_note` | 便签（`notes[]`）：`note_key` 为 JSON 里的 `id`，明文内容为 `title / content / updatedAt`，随同步数据多端同步 |
+| `wmt_toolbar_permission` | 角色工具栏权限：`role` + `type`（目前固定 `toolbar`）+ `permissions`（单个按钮标识，如 `resetToken` / `stickyNote`，每个按钮一条记录），默认 `user` 只有 `stickyNote` 一条，`dev` / `admin` 各有 `resetToken`、`stickyNote` 两条 |
 
-这 4 张表就是同步接口的唯一数据源：`json-to-sql.mjs` 手动导入的数据扩展可直接拉取；扩展上传的数据也会写回这些表。旧版本留下的 `wmt_sync_data` 表已不再使用，已有库可执行 `DROP TABLE IF EXISTS wmt_sync_data;` 清理（不删也不影响）。
+这些表就是同步接口的唯一数据源：`json-to-sql.mjs` 手动导入的数据扩展可直接拉取；扩展上传的数据也会写回这些表。旧版本留下的 `wmt_sync_data` 表已不再使用，已有库可执行 `DROP TABLE IF EXISTS wmt_sync_data;` 清理（不删也不影响）。
 
 ## 部署与运行
 
@@ -216,6 +219,8 @@ cd <your-path>
 nohup java -jar waymarktag-sync-server-1.0.0.jar --spring.profiles.active=prod > /dev/null 2>&1 &
 echo $! > waymarktag-sync.pid
 # 停止：kill $(cat waymarktag-sync.pid)
+
+# 或使用仓库脚本（推荐）：bash scripts/backend-ctl.sh stop / start / restart / status
 ```
 
 > 日志目录由启动类在 Logger 初始化前按 jar 所在位置确定（`-Dwaymarktag.log.dir=...` 或 `-Dlogging.file.path=...` 可覆盖），**不再依赖启动时的工作目录**：用 `java -jar` 启动时固定写到 jar 同目录的 `logs/`。日志由 logback 写入文件，`nohup` 输出重定向到 `/dev/null` 即可。
@@ -250,12 +255,13 @@ echo $! > waymarktag-sync.pid
    CREATE DATABASE waymarktag OWNER "user_rDCPm3";
    ```
    角色名含大写字母必须加双引号，否则会被折成小写报 role does not exist；库已存在则跳过这步）
-2. 打开 `server/db/schema.sql` 整段执行：创建 4 张表及索引，全部 `IF NOT EXISTS`，可重复执行。
+2. 打开 `server/db/schema.sql` 整段执行：创建 4 张基础表及索引；再打开 `server/db/migration-20261221.sql` 整段执行：补 `role` 列、新增 `wmt_toolbar_permission` 与 `wmt_note`。两个文件都可重复执行。
 
 命令行 psql：
 ```bash
 psql -h 101.200.220.106 -p 5432 -U user_rDCPm3 -d postgres  -c "CREATE DATABASE waymarktag OWNER \"user_rDCPm3\";"
 psql -h 101.200.220.106 -p 5432 -U user_rDCPm3 -d waymarktag -f server/db/schema.sql
+psql -h 101.200.220.106 -p 5432 -U user_rDCPm3 -d waymarktag -f server/db/migration-20261221.sql
 ```
 
 ## 创建用户 / 设置 Token

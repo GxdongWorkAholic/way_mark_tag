@@ -13,6 +13,7 @@ import com.waymarktag.sync.crypto.CryptoService;
 import com.waymarktag.sync.repo.UserDataRepository;
 import com.waymarktag.sync.repo.UserDataRepository.LinkRow;
 import com.waymarktag.sync.repo.UserDataRepository.NodeRow;
+import com.waymarktag.sync.repo.UserDataRepository.NoteRow;
 import com.waymarktag.sync.repo.UserDataRepository.PageRow;
 import com.waymarktag.sync.repo.UserDataRepository.UserPrefs;
 import com.waymarktag.sync.web.ApiException;
@@ -108,6 +109,9 @@ class SyncDataServiceTest {
                         }
                       ]
                     }
+                  ],
+                  "notes": [
+                    { "id": "n1", "title": " 购物清单 ", "content": "牛奶\\n鸡蛋", "updatedAt": 1700000000000 }
                   ]
                 }
                 """;
@@ -122,6 +126,13 @@ class SyncDataServiceTest {
         DataPayload.Link link = folder.items().get(0).links().get(0);
         assertEquals("官网", link.label());
         assertEquals("https://example.com", link.url());
+
+        assertEquals(1, payload.notes().size());
+        DataPayload.Note note = payload.notes().get(0);
+        assertEquals("n1", note.id());
+        assertEquals(" 购物清单 ", note.title());
+        assertEquals("牛奶\n鸡蛋", note.content());
+        assertEquals(1700000000000L, note.updatedAt());
 
         String emptyPages = "{\"pages\":[]}";
         String siteWithoutLinks = "{\"pages\":[{\"id\":\"p1\",\"name\":\"p\",\"items\":[{\"id\":\"s1\",\"type\":\"site\",\"name\":\"s\",\"links\":[]}]}]}";
@@ -146,6 +157,8 @@ class SyncDataServiceTest {
         when(repository.loadLinks(USER_ID)).thenReturn(List.of(
                 new LinkRow(11L, "官网", "https://example.com"),
                 new LinkRow(12L, "博客", "https://blog.example.com")));
+        when(repository.loadNotes(USER_ID)).thenReturn(List.of(
+                new NoteRow("n1", "随手记", "买牛奶", 1700000000000L)));
 
         Optional<byte[]> loaded = service.loadPayloadJson(USER_ID);
 
@@ -166,6 +179,13 @@ class SyncDataServiceTest {
         assertEquals("官网", nested.get("links").get(0).get("label").asString());
         assertEquals("s2", items.get(1).get("id").asString());
         assertEquals("https://blog.example.com", items.get(1).get("links").get(0).get("url").asString());
+
+        JsonNode notes = root.get("notes");
+        assertEquals(1, notes.size());
+        assertEquals("n1", notes.get(0).get("id").asString());
+        assertEquals("随手记", notes.get(0).get("title").asString());
+        assertEquals("买牛奶", notes.get(0).get("content").asString());
+        assertEquals(1700000000000L, notes.get(0).get("updatedAt").asLong());
     }
 
     @Test
@@ -174,6 +194,20 @@ class SyncDataServiceTest {
 
         assertTrue(service.loadPayloadJson(USER_ID).isEmpty());
         assertFalse(service.loadPayloadJson(USER_ID).isPresent());
+    }
+
+    @Test
+    void parsePayloadNormalizesNotesAndRejectsDuplicates() {
+        String json = "{\"pages\":[{\"id\":\"p1\",\"name\":\"p\",\"items\":[]}],"
+                + "\"notes\":[{\"id\":\"n1\",\"content\":\"hi\"}]}";
+        DataPayload payload = service.parsePayload(json.getBytes(StandardCharsets.UTF_8));
+        assertEquals(1, payload.notes().size());
+        assertEquals("hi", payload.notes().get(0).content());
+        assertTrue(payload.notes().get(0).updatedAt() != null && payload.notes().get(0).updatedAt() > 0);
+
+        String duplicate = "{\"pages\":[{\"id\":\"p1\",\"name\":\"p\",\"items\":[]}],"
+                + "\"notes\":[{\"id\":\"n1\"},{\"id\":\"n1\"}]}";
+        assertThrows(ApiException.class, () -> service.parsePayload(duplicate.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

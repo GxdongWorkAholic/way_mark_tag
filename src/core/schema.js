@@ -46,6 +46,30 @@ export function normalizeLink(raw) {
   return { label, url }
 }
 
+const MAX_NOTES = 200
+const MAX_NOTE_TITLE = 128
+const MAX_NOTE_CONTENT = 20000
+
+function cleanNotes(raw) {
+  const out = []
+  if (!raw || !Array.isArray(raw.notes)) return out
+  const seen = {}
+  for (let i = 0; i < raw.notes.length && out.length < MAX_NOTES; i += 1) {
+    const value = raw.notes[i]
+    if (!value || typeof value !== 'object') continue
+    let id = (typeof value.id === 'string' && value.id) ? value.id.slice(0, 64) : uid()
+    if (seen[id]) id = uid()
+    seen[id] = true
+    const title = typeof value.title === 'string' ? value.title.slice(0, MAX_NOTE_TITLE) : ''
+    const content = typeof value.content === 'string' ? value.content.slice(0, MAX_NOTE_CONTENT) : ''
+    const updatedAt = (typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt) && value.updatedAt > 0)
+      ? value.updatedAt
+      : Date.now()
+    out.push({ id, title, content, updatedAt })
+  }
+  return out
+}
+
 export function sanitize(raw) {
   if (!raw || typeof raw !== 'object') return null
   const seen = {}
@@ -126,7 +150,8 @@ export function sanitize(raw) {
     version: 3,
     theme: THEMES.indexOf(raw.theme) >= 0 ? raw.theme : 'light',
     engine: ENGINES.some((e) => e.id === raw.engine) ? raw.engine : 'google',
-    pages
+    pages,
+    notes: cleanNotes(raw)
   }
 }
 
@@ -195,5 +220,6 @@ export const DEFAULTS = {
   version: 3,
   theme: 'light',
   engine: 'google',
-  pages: DEFAULT_PAGES
+  pages: DEFAULT_PAGES,
+  notes: []
 }

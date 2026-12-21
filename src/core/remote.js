@@ -34,6 +34,15 @@ import { toast } from './ui'
 
 export const REMOTE_KEY = 'waymarktag-remote.v1'
 export const REMOTE_PATH = '/api/waymarktag/data'
+export const PROFILE_PATH = '/api/waymarktag/profile'
+
+// 表 wmt_toolbar_permission 没有配置（或旧后端不支持 /profile）时的默认权限
+const DEFAULT_PERMISSIONS = {
+  user: ['stickyNote'],
+  dev: ['resetToken', 'stickyNote'],
+  admin: ['resetToken', 'stickyNote']
+}
+const ROLES = ['user', 'dev', 'admin']
 
 // 本地有尚未成功推送到远端的修改时置位（跨标签页共享，因为 localStorage 同源共享）
 const PENDING_KEY = 'waymarktag-pending.v1'
@@ -48,8 +57,24 @@ export const remote = reactive({
   // idle | ok | error
   status: 'idle',
   error: '',
-  lastSyncAt: 0
+  lastSyncAt: 0,
+  // 当前 Token 对应用户的角色与工具栏权限（由 GET /api/waymarktag/profile 获取）
+  username: '',
+  role: '',
+  permissions: [],
+  profileLoaded: false
 })
+
+/** 当前生效的工具栏权限：后端返回过就用表里的配置，否则按角色回落到默认值 */
+export function effectivePermissions() {
+  if (remote.profileLoaded) return remote.permissions
+  return DEFAULT_PERMISSIONS[remote.role] || DEFAULT_PERMISSIONS.user
+}
+
+/** 某个工具栏按钮标识（resetToken / stickyNote 等）当前角色是否可见 */
+export function hasPermission(key) {
+  return effectivePermissions().indexOf(key) >= 0
+}
 
 export function validateToken(value) {
   const trimmed = String(value || '').trim()
@@ -125,11 +150,11 @@ function hmacSha256Hex(macKey, text) {
   return bytesToHex(hmac(sha256, macKey, utf8(text)))
 }
 
-function buildSignedHeaders(keys, token, method, bodyBytes) {
+function buildSignedHeaders(keys, token, method, path, bodyBytes) {
   const timestamp = String(Math.floor(Date.now() / 1000))
   const nonce = bytesToBase64Url(randomBytes(16))
   const bodyHash = sha256Hex(bodyBytes)
-  const canonical = [method, REMOTE_PATH, timestamp, nonce, bodyHash].join('\n')
+  const canonical = [method, path, timestamp, nonce, bodyHash].join('\n')
   const signature = hmacSha256Hex(keys.macKey, canonical)
   return {
     Authorization: 'Bearer ' + token,
@@ -167,7 +192,7 @@ export async function fetchRemote(token) {
   } catch (e) {
     throw new Error((e && e.message) || '初始化加密失败')
   }
-  const headers = buildSignedHeaders(keys, token, 'GET', new Uint8Array(0))
+  const headers = buildSignedHeaders(keys, token, 'GET', REMOTE_PATH, new Uint8Array(0))
   headers.Accept = 'application/json'
 
   let response
@@ -257,7 +282,7 @@ export async function putRemote(token, payload, options) {
   }
 
   const bodyBytes = textEncoder.encode(envelopeText)
-  const headers = buildSignedHeaders(keys, token, 'PUT', bodyBytes)
+  const headers = buildSignedHeaders(keys, token, 'PUT', REMOTE_PATH, bodyBytes)
   headers['Content-Type'] = 'application/json'
   headers.Accept = 'application/json'
 
@@ -285,10 +310,79 @@ export async function putRemote(token, payload, options) {
   }
 }
 
+/* ---------- 角色与工具栏权限 ---------- */
+
+/** 拉取当前 Token 对应用户的角色与工具栏权限（签名方式与 /data 相同） */
+export async function fetchProfile(token) {
+  const keys = deriveRawKeys(token)
+  const headers = buildSignedHeaders(keys, token, 'GET', PROFILE_PATH, new Uint8Array(0))
+  headers.Accept = 'application/json'
+
+  let response
+  try {
+    response = await fetch(PROFILE_PATH, {
+      method: 'GET',
+      headers,
+      cache: 'no-store'
+    })
+  } catch (e) {
+    throw new Error('无法连接到同步服务')
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw httpError(await remoteErrorMessage(response, 'Token 无效或没有权限'), response.status)
+  }
+  if (!response.ok) {
+    throw httpError(await remoteErrorMessage(response, '获取角色失败（HTTP ' + response.status + '）'), response.status)
+  }
+
+  let body
+  try {
+    body = await response.json()
+  } catch (e) {
+    throw new Error('服务端返回的角色信息不是有效的 JSON')
+  }
+  if (!body || typeof body !== 'object') throw new Error('服务端返回的角色信息格式不正确')
+  const role = ROLES.indexOf(body.role) >= 0 ? body.role : 'user'
+  const permissions = Array.isArray(body.permissions)
+    ? body.permissions
+      .filter((item) => typeof item === 'string' && item.trim())
+      .map((item) => item.trim())
+    : DEFAULT_PERMISSIONS[role]
+  return {
+    username: typeof body.username === 'string' ? body.username : '',
+    role,
+    permissions
+  }
+}
+
+/** 刷新当前用户的角色与权限；失败不改变同步状态，界面按角色默认权限展示 */
+export async function loadProfile() {
+  if (!remote.enabled || !remote.token) return { ok: false, unconfigured: true }
+  const token = remote.token
+  try {
+    const profile = await fetchProfile(token)
+    if (remote.token !== token) return { ok: false, stale: true }
+    remote.username = profile.username
+    remote.role = profile.role
+    remote.permissions = profile.permissions
+    remote.profileLoaded = true
+    persistConfig()
+    return { ok: true, ...profile }
+  } catch (e) {
+    return { ok: false, status: e && e.status, error: (e && e.message) || '获取角色失败' }
+  }
+}
+
 /* ---------- 配置持久化 ---------- */
 
 function persistConfig() {
-  const cfg = { token: remote.token }
+  const cfg = {
+    token: remote.token,
+    username: remote.username,
+    role: remote.role,
+    permissions: remote.permissions,
+    profileLoaded: remote.profileLoaded
+  }
   try { localStorage.setItem(REMOTE_KEY, JSON.stringify(cfg)) } catch (e) { /* 忽略 */ }
 }
 
@@ -302,6 +396,10 @@ function adoptTokenFromHash() {
     if (!token || !token.trim()) return false
     remote.token = token.trim()
     remote.enabled = true
+    remote.username = ''
+    remote.role = ''
+    remote.permissions = []
+    remote.profileLoaded = false
     persistConfig()
     params.delete('wm_token')
     const rest = params.toString()
@@ -322,6 +420,12 @@ export async function loadRemoteConfig() {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
     if (!parsed || typeof parsed !== 'object') return
     remote.token = typeof parsed.token === 'string' ? parsed.token : ''
+    remote.username = typeof parsed.username === 'string' ? parsed.username : ''
+    remote.role = ROLES.indexOf(parsed.role) >= 0 ? parsed.role : ''
+    remote.permissions = Array.isArray(parsed.permissions)
+      ? parsed.permissions.filter((item) => typeof item === 'string' && item.trim())
+      : []
+    remote.profileLoaded = Boolean(parsed.profileLoaded)
     // 没有本地模式：只要存有 Token 就视为已配置并启用同步
     remote.enabled = Boolean(remote.token)
   } catch (e) {
@@ -337,6 +441,10 @@ export function enableRemote(token) {
   remote.status = 'idle'
   remote.error = ''
   remote.lastSyncAt = 0
+  remote.username = ''
+  remote.role = ''
+  remote.permissions = []
+  remote.profileLoaded = false
   persistConfig()
 }
 
@@ -350,6 +458,10 @@ export function clearRemoteConfig() {
   remote.status = 'idle'
   remote.error = ''
   remote.lastSyncAt = 0
+  remote.username = ''
+  remote.role = ''
+  remote.permissions = []
+  remote.profileLoaded = false
   markPending(false)
   persistConfig()
 }

@@ -5,6 +5,7 @@ import com.waymarktag.sync.crypto.CryptoService;
 import com.waymarktag.sync.repo.UserDataRepository;
 import com.waymarktag.sync.repo.UserDataRepository.LinkRow;
 import com.waymarktag.sync.repo.UserDataRepository.NodeRow;
+import com.waymarktag.sync.repo.UserDataRepository.NoteRow;
 import com.waymarktag.sync.repo.UserDataRepository.PageRow;
 import com.waymarktag.sync.repo.UserDataRepository.UserPrefs;
 import com.waymarktag.sync.web.ApiException;
@@ -23,7 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 同步数据读写：以结构化表（wmt_user 的 theme/engine/data_version + wmt_page / wmt_node / wmt_link）为唯一数据源。
+ * 同步数据读写：以结构化表（wmt_user 的 theme/engine/data_version + wmt_page / wmt_node / wmt_link + wmt_note）为唯一数据源。
  *
  * PUT：校验信封 → 用请求 Token 派生的 encKey 解密明文 JSON → 校验后整体替换结构化表。
  * GET：从结构化表组装 JSON → 用 encKey 加密成信封（由 Controller 签名后返回）。
@@ -38,6 +39,9 @@ public class SyncDataService {
     private static final int MAX_KEY_LENGTH = 64;
     private static final int MAX_URL_LENGTH = 2048;
     private static final int MAX_FOLDER_DEPTH = 12;
+    private static final int MAX_NOTES = 200;
+    private static final int MAX_NOTE_TITLE_LENGTH = 128;
+    private static final int MAX_NOTE_CONTENT_LENGTH = 20000;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final UserDataRepository repository;
@@ -130,6 +134,7 @@ public class SyncDataService {
         List<PageRow> pages = repository.loadPages(userId);
         List<NodeRow> nodes = repository.loadNodes(userId);
         List<LinkRow> links = repository.loadLinks(userId);
+        List<NoteRow> noteRows = repository.loadNotes(userId);
 
         Map<Long, List<NodeRow>> childrenByParent = new HashMap<>();
         for (NodeRow node : nodes) {
@@ -153,7 +158,14 @@ public class SyncDataService {
             outPages.add(new DataPayload.Page(page.pageKey(), page.name(), items));
         }
 
-        DataPayload payload = new DataPayload(prefs.dataVersion(), prefs.theme(), prefs.engine(), outPages);
+        List<DataPayload.Note> outNotes = new ArrayList<>();
+        if (noteRows != null) {
+            for (NoteRow note : noteRows) {
+                outNotes.add(new DataPayload.Note(note.noteKey(), note.title(), note.content(), note.updatedAt()));
+            }
+        }
+
+        DataPayload payload = new DataPayload(prefs.dataVersion(), prefs.theme(), prefs.engine(), outPages, outNotes);
         try {
             return Optional.of(objectMapper.writeValueAsBytes(payload));
         } catch (Exception e) {
@@ -216,7 +228,42 @@ public class SyncDataService {
             pages.add(new DataPayload.Page(id, name,
                     normalizeItems(page.items(), 0, at + ".items", nodeKeys)));
         }
-        return new DataPayload(version, theme, engine, pages);
+        return new DataPayload(version, theme, engine, pages, normalizeNotes(raw.notes()));
+    }
+
+    private List<DataPayload.Note> normalizeNotes(List<DataPayload.Note> notes) {
+        if (notes == null) {
+            return List.of();
+        }
+        if (notes.size() > MAX_NOTES) {
+            throw badRequest("便签数量超过 " + MAX_NOTES);
+        }
+        Set<String> noteKeys = new HashSet<>();
+        List<DataPayload.Note> out = new ArrayList<>();
+        for (int i = 0; i < notes.size(); i += 1) {
+            DataPayload.Note note = notes.get(i);
+            String at = "notes[" + i + "]";
+            if (note == null) {
+                throw badRequest(at + " 不能为空");
+            }
+            String id = requireKey(note.id(), at + ".id");
+            if (!noteKeys.add(id)) {
+                throw badRequest("便签 id 重复: " + id);
+            }
+            String title = note.title() == null ? "" : note.title();
+            if (title.length() > MAX_NOTE_TITLE_LENGTH) {
+                throw badRequest(at + ".title 超过 " + MAX_NOTE_TITLE_LENGTH + " 个字符");
+            }
+            String content = note.content() == null ? "" : note.content();
+            if (content.length() > MAX_NOTE_CONTENT_LENGTH) {
+                throw badRequest(at + ".content 超过 " + MAX_NOTE_CONTENT_LENGTH + " 个字符");
+            }
+            long updatedAt = note.updatedAt() == null || note.updatedAt() <= 0
+                    ? System.currentTimeMillis()
+                    : note.updatedAt();
+            out.add(new DataPayload.Note(id, title, content, updatedAt));
+        }
+        return out;
     }
 
     private List<DataPayload.Node> normalizeItems(List<DataPayload.Node> items, int depth,

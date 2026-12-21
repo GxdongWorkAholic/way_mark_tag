@@ -35,12 +35,13 @@ WayMarkTag/
 │  └─ icons/                   16/32/48/128 图标
 ├─ src/                        前端页面源码（web 构建）
 │  ├─ main.js                  先读 Token 配置，再挂载 Vue；处理 #wm_clear_cache 清理指令并注册页面缓存
-│  ├─ App.vue                  页面切换：/token → TokenGenPage，未连接 → ConnectPage，否则主界面
+│  ├─ App.vue                  页面切换：/resetToken → ResetTokenPage、/stickyNote → StickyNotePage，未连接 → ConnectPage，否则主界面
 │  ├─ styles/app.css           从原型抽取的样式 + 一屏布局/两行视窗调整
 │  ├─ core/
 │  │  ├─ schema.js             数据结构 + sanitize / 导入清洗（与原型一致）
 │  │  ├─ store.js              响应式状态、持久化、分页/节点/移动等动作
-│  │  ├─ remote.js             自托管远端同步（拉取 / 自动推送 / Token；纯 JS 加密）
+│  │  ├─ remote.js             自托管远端同步（拉取 / 自动推送 / Token / 角色权限；纯 JS 加密）
+│  │  ├─ routes.js             SPA 路由（/resetToken、/stickyNote）与跳转
 │  │  ├─ cache.js              页面缓存注册、状态统计、清理（Cache Storage）
 │  │  ├─ ui.js                 弹窗、菜单、Toast 的 UI 状态
 │  │  ├─ menus.js              右键菜单 / 移动复制对话框 / 打开节点
@@ -48,7 +49,8 @@ WayMarkTag/
 │  │  └─ gesture.js            「拖拽后吞掉一次 click」
 │  └─ components/              TopBar / ClockHero / SearchBar / Board / TileItem /
 │                              SiteDialog / PromptDialog / ConfirmDialog / SettingsDialog /
-│                              ConnectPage（入口连接整页）/ TokenGenPage（/token 生成页）/
+│                              ConnectPage（入口连接整页）/ ResetTokenPage（/resetToken 重置页）/
+│                              StickyNotePage（/stickyNote 便签页）/
 │                              MoveDialog + MoveTreeNode / CtxMenu / LinkMenu / Toast
 ├─ scripts/
 │  ├─ dev-server.mjs           本地验证服务器（带 MV3 同款 CSP + chrome.* mock）
@@ -71,7 +73,8 @@ WayMarkTag/
 │     ├─ frontend/             可直接部署的静态前端页面
 │     └─ backend/              后端 jar（只放可执行 jar）
 ├─ server/                      自托管同步后端源码（Spring Boot 4.2 + PostgreSQL + Redis）
-│  └─ db/schema.sql             PostgreSQL 建表脚本
+│  └─ db/schema.sql             PostgreSQL 基础建表脚本
+│     migration-20261221.sql    本次变更 SQL（角色 / 工具箱权限 / 便签，可重复执行）
 └─ open_design/                原始单文件原型（设计基准）
 ```
 
@@ -110,7 +113,7 @@ npm run package         # 构建扩展 + 前端 + 后端 jar，并组装 output/
 | `extension/waymarktag-firefox-<版本>.xpi` | Firefox 扩展包（XPI 就是 ZIP） |
 | `extension/waymarktag.pem` | Chrome 打包私钥，主副本在仓库 `.keys/waymarktag.pem`，打包时自动复制，**不要删**，否则扩展 ID 会变 |
 | `frontend/` | 静态前端页面（`index.html` + `assets/` + 页面缓存 `sw.js`），部署到 Nginx / Caddy 等静态服务器即可访问；改前端只需重新上传这个目录 |
-| `backend/waymarktag-sync-server-1.0.0.jar` | 自托管同步后端可执行 jar（JDK 21），交付目录只放这一个文件；建表脚本见 `server/db/schema.sql`，Token / 导入脚本见 `scripts/` |
+| `backend/waymarktag-sync-server-1.0.0.jar` | 自托管同步后端可执行 jar（JDK 21），交付目录只放这一个文件；建表脚本见 `server/db/schema.sql`（本次变更见 `server/db/migration-20261221.sql`），Token / 导入脚本见 `scripts/` |
 
 每次 `npm run package` 会清理并重建 `output/release/`（会保留扩展打包私钥）。
 
@@ -149,7 +152,7 @@ output/release/
 ### 2. 部署后端
 
 1. 把 `output/release/backend/waymarktag-sync-server-1.0.0.jar` 上传到服务器（例如原来 jar 所在的目录）。
-2. 数据库表和用户已存在时无需操作；新环境先执行仓库里的 `server/db/schema.sql`。
+2. 新环境先执行 `server/db/schema.sql`，再执行 `server/db/migration-20261221.sql`；已有库升级本次变更只需执行 `server/db/migration-20261221.sql`（可重复执行）。
 3. 重启服务（日志固定写到 jar 同目录的 `logs/`，从任意工作目录启动都一样）：
 
    ```bash
@@ -159,6 +162,17 @@ output/release/
    echo $! > waymarktag-sync.pid
    ```
 
+   也可以用仓库里的启停脚本（会自动查找并停止该 jar 的进程，15 秒未退出会强制 kill）：
+
+   ```bash
+   bash scripts/backend-ctl.sh status   # 查看运行状态
+   bash scripts/backend-ctl.sh stop     # 停止服务
+   bash scripts/backend-ctl.sh start    # 启动服务
+   bash scripts/backend-ctl.sh restart  # 停止后再启动
+   ```
+
+   默认操作的 jar 是 `/gxdong-file/web/way_mark_tag/server/waymarktag-sync-server-1.0.0.jar`，可用环境变量 `SERVER_DIR` / `JAR_NAME` / `PROFILE` 覆盖，或把 jar 路径作为第二个参数传入。
+
 4. 查看日志：`tail -f <jar所在目录>/logs/waymarktag-sync.log`。启动日志最后一行会打印日志文件的绝对路径。日志只保留关键信息：`root=WARN`（框架噪声全部屏蔽），业务 `com.waymarktag.sync=INFO` 只记录启动、GET/PUT 成功、401/400/429 拒绝（WARN）和 500 异常堆栈。
 5. 服务地址：`http://101.200.220.106:8923`（`prod` 配置里已用 IP 连接 PostgreSQL / Redis）。
 
@@ -166,14 +180,17 @@ output/release/
 
 **方式 A：前端 Vue 页面（推荐，部署好前端后直接用）**
 
-打开 `https://<你的域名>/token`（或当前 IP 地址 `http://101.200.220.106/token`）。这是前端 SPA 里的 Vue 页面 `TokenGenPage`，静态服务器（Nginx / Caddy）已配置 SPA 回落（找不到文件时返回 `index.html`），也可以访问 `https://<你的域名>/#/token`：
+打开 `https://<你的域名>/resetToken`（或当前 IP 地址 `http://101.200.220.106/resetToken`）。这是前端 SPA 里的 Vue 页面 `ResetTokenPage`，静态服务器（Nginx / Caddy）已配置 SPA 回落（找不到文件时返回 `index.html`），也可以访问 `https://<你的域名>/#/resetToken`：
 
 1. 输入用户 ID（`wmt_user.username`，当前是 `waymarktag`）
-2. 点「重新生成 Token」，得到一串 32 位大小写字母 + 数字的随机 Token，点「复制 Token」保存好
-3. 点「复制 SQL」，把 SQL 在 `waymarktag` 数据库里执行
-4. 把 Token 填到扩展工具栏图标弹窗（或前端连接页）
+2. 选择用户角色（`wmt_user.role`）：`user` 普通用户 / `dev` 开发者 / `admin` 管理员
+3. 点「重新生成 Token」，得到一串 32 位大小写字母 + 数字的新 Token，点「复制 Token」保存好
+4. 点「复制 SQL」，把 SQL 在 `waymarktag` 数据库里执行（同名用户存在时旧 Token 立即失效，并同步更新角色）
+5. 把 Token 填到扩展工具栏图标弹窗（或前端连接页）
 
 页面完全在浏览器本地计算，不请求后端；SQL 里只有 `token_hash` 和 `mac_key` 两个摘要，不含 Token 明文。
+
+用户角色决定工具箱托盘里显示哪些按钮：「便签」所有角色默认都有，`dev`、`admin` 额外显示「重置 Token」按钮。具体配置存在 `wmt_toolbar_permission` 表（`type = 'toolbar'`，每个按钮一条记录，`permissions` 为单个按钮标识，如 `resetToken` 或 `stickyNote`；`dev` / `admin` 各有两条记录），可由管理员直接增删记录控制每个角色的按钮。
 
 **方式 B：命令行（需要 Node）**
 
@@ -196,7 +213,7 @@ node scripts/make-token.mjs waymarktag --token 你的密码123456
 
 把 `output/release/frontend/` 里的全部文件上传到服务器的一个静态目录，下面示例统一用 `/srv/waymarktag/frontend` 和域名 `waymarktag.example.com`，**请替换成自己的实际目录和域名**。
 
-前端不需要配置后端地址：始终请求当前站点的相对路径 `/api/waymarktag/data`，由 Nginx / Caddy 原样转发到 `127.0.0.1:8923`；`/token` 等 SPA 路由在找不到文件时回落到 `index.html`。
+前端不需要配置后端地址：始终请求当前站点的相对路径 `/api/waymarktag/data`，由 Nginx / Caddy 原样转发到 `127.0.0.1:8923`；`/resetToken`、`/stickyNote` 等 SPA 路由在找不到文件时回落到 `index.html`。
 
 #### 方式 A：Caddy（自动 HTTPS）
 
@@ -211,7 +228,7 @@ waymarktag.example.com {
         reverse_proxy 127.0.0.1:8923
     }
 
-    # 其余请求走前端静态文件；找不到文件回落 index.html（适配 /token 等 SPA 路由）
+    # 其余请求走前端静态文件；找不到文件回落 index.html（适配 /resetToken、/stickyNote 等 SPA 路由）
     handle {
         root * /srv/waymarktag/frontend
 
@@ -237,7 +254,7 @@ waymarktag.example.com {
    ```bash
    curl -i https://waymarktag.example.com/api/waymarktag/data
    ```
-   期望返回 `401`（`缺少 Authorization: Bearer <token>`），说明 Caddy → 后端 8923 链路正常；返回 200 HTML 或 502 则是 `/api/*` 未生效或后端未启动。再打开 `https://waymarktag.example.com/token` 应显示 Token 生成页。
+   期望返回 `401`（`缺少 Authorization: Bearer <token>`），说明 Caddy → 后端 8923 链路正常；返回 200 HTML 或 502 则是 `/api/*` 未生效或后端未启动。再打开 `https://waymarktag.example.com/resetToken` 应显示重置 Token 页。
 
 注意：
 
@@ -352,6 +369,7 @@ Token 由服务端 `scripts/make-token.mjs` 生成；可以用 `--token 你的�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| `GET` | `/api/waymarktag/profile`（同源） | 同样的认证与签名请求头（签名串里的 PATH 为 `/api/waymarktag/profile`）。200 返回 `{ username, role, permissions: ["resetToken", "stickyNote"] }`，`permissions` 来自 `wmt_toolbar_permission` 表中该角色 `type='toolbar'` 的记录 |
 | `GET` | `/api/waymarktag/data`（同源） | 带 Bearer Token 与 HMAC 签名请求头。200 返回 `{ v, iv, ct, ts, sig }`（加密信封 + 响应签名），404 表示该用户还没有数据；401/403 表示 Token 无效或签名错误 |
 | `PUT` | `/api/waymarktag/data`（同源） | 同样的认证和签名请求头，请求体为 AES-256-GCM 加密后的信封 `{ v: 1, alg, iv, ct }`，200/204 表示保存成功 |
 

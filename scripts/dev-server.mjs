@@ -82,6 +82,19 @@ http.createServer((req, res) => {
     return
   }
 
+  // 功能探针用的假角色接口：默认返回 dev（显示重置 Token + 便签）；
+  // Token 里带 user-token 时返回普通用户（只显示便签），方便验证角色权限
+  if (pathname === '/api/waymarktag/profile') {
+    req.resume()
+    const auth = String(req.headers.authorization || '')
+    const isUser = auth.includes('user-token')
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify(isUser
+      ? { username: 'waymarktag', role: 'user', permissions: ['stickyNote'] }
+      : { username: 'waymarktag', role: 'dev', permissions: ['resetToken', 'stickyNote'] }))
+    return
+  }
+
   if (pathname === '/__mock.js') {
     return send(res, 200, MIME['.js'], MOCK, true)
   }
@@ -105,7 +118,7 @@ http.createServer((req, res) => {
 
   const file = path.join(dist, pathname)
   if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-    // SPA 回落：像 /token 这样没有扩展名的路径直接返回 index.html（与 Nginx try_files 一致）
+    // SPA 回落：像 /resetToken、/stickyNote 这样没有扩展名的路径直接返回 index.html（与 Nginx try_files 一致）
     if (!path.extname(pathname)) {
       return send(res, 200, MIME['.html'], read(path.join(dist, 'index.html')), true)
     }

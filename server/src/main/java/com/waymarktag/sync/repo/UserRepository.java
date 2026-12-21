@@ -17,12 +17,13 @@ public class UserRepository {
 
     public Optional<SyncUser> findByTokenHash(String tokenHash) {
         List<SyncUser> rows = jdbc.query(
-                "SELECT id, username, token_hash, mac_key FROM wmt_user WHERE token_hash = ?",
+                "SELECT id, username, token_hash, mac_key, role FROM wmt_user WHERE token_hash = ?",
                 (rs, rowNum) -> new SyncUser(
                         rs.getLong("id"),
                         rs.getString("username"),
                         rs.getString("token_hash"),
-                        rs.getString("mac_key")),
+                        rs.getString("mac_key"),
+                        rs.getString("role")),
                 tokenHash);
         return rows.stream().findFirst();
     }

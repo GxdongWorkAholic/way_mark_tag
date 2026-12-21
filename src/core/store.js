@@ -16,7 +16,8 @@ export const state = reactive({
   version: 3,
   theme: 'light',
   engine: 'google',
-  pages: []
+  pages: [],
+  notes: []
 })
 
 export const nav = reactive({
@@ -158,6 +159,7 @@ function replaceState(next) {
   state.theme = next.theme
   state.engine = next.engine
   state.pages.splice(0, state.pages.length, ...next.pages)
+  state.notes.splice(0, state.notes.length, ...(next.notes || []))
 }
 
 export async function loadState() {
@@ -205,7 +207,8 @@ export function snapshot() {
     version: 3,
     theme: state.theme,
     engine: state.engine,
-    pages: clone(state.pages)
+    pages: clone(state.pages),
+    notes: clone(state.notes)
   }
 }
 
@@ -346,6 +349,30 @@ export function performTransfer(nodeId, target, mode) {
   destItems.push(node)
   saveState()
   toast('已移动「' + node.name + '」')
+}
+
+/* ---------- 便签 ---------- */
+
+export function addNote() {
+  const note = { id: uid(), title: '', content: '', updatedAt: Date.now() }
+  state.notes.unshift(note)
+  saveState()
+  return note
+}
+
+/** 便签内容有改动：刷新编辑时间并保存（同步 + 跨标签页广播由 saveState 统一处理） */
+export function touchNote(note) {
+  if (!note) return
+  note.updatedAt = Date.now()
+  saveState()
+}
+
+export function removeNote(id) {
+  const index = state.notes.findIndex((note) => note.id === id)
+  if (index < 0) return false
+  state.notes.splice(index, 1)
+  saveState()
+  return true
 }
 
 /* ---------- 整体替换（远端拉取） ---------- */

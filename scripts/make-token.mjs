@@ -15,7 +15,7 @@ const MAC_LABEL = 'waymarktag:mac:v1'
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const TOKEN_LENGTH = 32
 
-/** 32 位大小写字母 + 数字随机串（与前端 /token.html 一致） */
+/** 32 位大小写字母 + 数字随机串（与前端 /resetToken 页面一致） */
 function randomToken() {
   const limit = 256 - (256 % ALPHABET.length)
   let out = ''

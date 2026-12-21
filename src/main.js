@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import { clearPageCache, hasClearCacheCommand, registerPageCache } from './core/cache'
-import { initRemote, loadRemoteConfig, remote, syncOnStartup } from './core/remote'
+import { initRemote, loadProfile, loadRemoteConfig, remote, syncOnStartup } from './core/remote'
 import { loadState } from './core/store'
 import { toast, ui } from './core/ui'
 
@@ -32,6 +32,8 @@ if (hasClearCacheCommand()) {
       ui.connect.open = true
       return
     }
+    // 后台拉取当前角色与工具栏权限（决定工具栏 / 工具箱显示哪些按钮）
+    loadProfile()
     // 后台从远端拉取最新数据；界面先按本地缓存渲染
     syncOnStartup().then((result) => {
       if (result.ok) return

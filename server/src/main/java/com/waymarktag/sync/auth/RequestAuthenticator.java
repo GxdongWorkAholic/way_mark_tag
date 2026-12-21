@@ -37,7 +37,7 @@ public class RequestAuthenticator {
         this.properties = properties;
     }
 
-    public AuthResult authenticate(HttpServletRequest request, String method, byte[] body) {
+    public AuthResult authenticate(HttpServletRequest request, String method, String path, byte[] body) {
         String token = extractBearer(request);
         String timestamp = trimToNull(request.getHeader("X-WM-Timestamp"));
         String nonce = trimToNull(request.getHeader("X-WM-Nonce"));
@@ -66,7 +66,7 @@ public class RequestAuthenticator {
         SyncUser user = users.findByTokenHash(crypto.sha256Hex(token))
                 .orElseThrow(() -> unauthorized("Token 无效"));
 
-        String signString = crypto.requestSignString(method, timestamp, nonce, body);
+        String signString = crypto.requestSignString(method, path, timestamp, nonce, body);
         byte[] macKey = CryptoService.fromHex(user.macKeyHex());
         if (!crypto.verify(macKey, signString, signature.toLowerCase())) {
             throw unauthorized("签名校验失败");

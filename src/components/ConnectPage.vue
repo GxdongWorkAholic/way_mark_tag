@@ -5,6 +5,7 @@ import {
   clearRemoteConfig,
   enableRemote,
   fetchRemote,
+  loadProfile,
   pushNow,
   remote,
   validateToken
@@ -61,6 +62,7 @@ async function onConnect() {
       remote.status = 'ok'
       remote.error = ''
       remote.lastSyncAt = Date.now()
+      await loadProfile()
       ui.connect.open = false
       ui.connect.error = ''
       toast('已连接，已同步远端数据')
@@ -81,6 +83,7 @@ async function onConnect() {
       error.value = '上传当前数据失败：' + message
       return
     }
+    await loadProfile()
     ui.connect.open = false
     ui.connect.error = ''
     toast('已连接，已上传当前数据')

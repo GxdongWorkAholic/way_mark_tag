@@ -31,7 +31,7 @@ class CryptoServiceTest {
         byte[] body = "{\"hello\":\"世界\"}".getBytes(StandardCharsets.UTF_8);
         assertEquals(expectedBodyHash, crypto.sha256Hex(body));
 
-        String signString = crypto.requestSignString("PUT", "1700000000", "nonce-0123456789abcdef", body);
+        String signString = crypto.requestSignString("PUT", CryptoService.DATA_PATH, "1700000000", "nonce-0123456789abcdef", body);
         assertEquals("b4bf0b54bad488c089771105b668355da8f4a9f8d2e8fc97522d98739aa2c9d7",
                 hmacWithTestMacKey(signString));
 
@@ -45,7 +45,7 @@ class CryptoServiceTest {
 
     @Test
     void signsResponseSameAsClient() {
-        String signString = crypto.responseSignString("1700000001", "aXY=", "Y3Q=");
+        String signString = crypto.responseSignString(CryptoService.DATA_PATH, "1700000001", "aXY=", "Y3Q=");
         assertEquals("6cbc4fd4cda0942028ac77dd19c05e035dd8d15c409895bbfc12a6117f0fc7bd",
                 hmacWithTestMacKey(signString));
     }
